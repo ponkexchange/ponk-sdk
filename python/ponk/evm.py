@@ -71,20 +71,23 @@ __all__ = [
 ]
 
 #: Every chain word the API uses, Solana first.
-CHAINS: Tuple[str, ...] = ("solana", "ethereum", "arbitrum", "base", "bsc", "robinhood")
+CHAINS: Tuple[str, ...] = ("solana", "ethereum", "arbitrum", "base", "bsc", "robinhood", "elysium")
 
-#: The five EVM chains and their EIP-155 chain ids.
+#: The six EVM chains and their EIP-155 chain ids. Elysium is Kinetiq's L2
+#: settling to HyperEVM, gas in HYPE.
 EVM_CHAIN_IDS: Dict[str, int] = {
     "ethereum": 1,
     "arbitrum": 42161,
     "base": 8453,
     "bsc": 56,
     "robinhood": 4663,
+    "elysium": 99901,
 }
 
 EVM_CHAINS: Tuple[str, ...] = tuple(EVM_CHAIN_IDS)
 
-#: The gas coin an agent on each chain is funded in. ETH everywhere but BNB Chain.
+#: The gas coin an agent on each chain is funded in: BNB on BNB Chain, HYPE on
+#: Elysium, ETH on the others.
 NATIVE_SYMBOL: Dict[str, str] = {
     "solana": "SOL",
     "ethereum": "ETH",
@@ -92,14 +95,15 @@ NATIVE_SYMBOL: Dict[str, str] = {
     "base": "ETH",
     "bsc": "BNB",
     "robinhood": "ETH",
+    "elysium": "HYPE",
 }
 
 #: Each EVM venue id (the `dex` of an agent, a pool or a position) and the
 #: chains it runs on.
 EVM_VENUES: Dict[str, Tuple[str, ...]] = {
-    "uniswap_v2": ("arbitrum", "robinhood", "ethereum"),
-    "uniswap_v3": ("arbitrum", "robinhood", "ethereum"),
-    "uniswap_v4": ("arbitrum", "robinhood", "ethereum"),
+    "uniswap_v2": ("arbitrum", "robinhood", "ethereum", "elysium"),
+    "uniswap_v3": ("arbitrum", "robinhood", "ethereum", "elysium"),
+    "uniswap_v4": ("arbitrum", "robinhood", "ethereum", "elysium"),
     "pancakeswap_v2": ("bsc",),
     "pancakeswap_v3": ("bsc",),
     "pancakeswap_infinity_cl": ("bsc",),
@@ -147,8 +151,8 @@ ONE_SIDED: Tuple[str, ...] = ("below", "above")
 #: position, venue to chains. On every other range venue a shape is kept on
 #: the agent and the position opens as one range.
 SHAPE_VENUES: Dict[str, Tuple[str, ...]] = {
-    "uniswap_v3": ("arbitrum", "ethereum", "robinhood"),
-    "uniswap_v4": ("arbitrum", "ethereum"),
+    "uniswap_v3": ("arbitrum", "ethereum", "robinhood", "elysium"),
+    "uniswap_v4": ("arbitrum", "ethereum", "elysium"),
     "pancakeswap_v3": ("bsc",),
     "pancakeswap_infinity_cl": ("bsc",),
     "aerodrome_slipstream": ("base",),

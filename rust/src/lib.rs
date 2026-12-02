@@ -1,5 +1,5 @@
 //! A thin Rust client for the ponk public API: create and drive liquidity
-//! agents on Solana, Ethereum, Arbitrum, Base, BNB Chain and Robinhood Chain,
+//! agents on Solana, Ethereum, Arbitrum, Base, BNB Chain, Robinhood Chain and Elysium,
 //! and Perpetuals agents on Hyperliquid, read their live positions, PnL and
 //! fees, and move funds home. The EVM chains, venues, CAIP ids and the
 //! fund-and-sign link are in [`evm`]; the Perpetuals vocabulary, the typed

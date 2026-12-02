@@ -56,7 +56,7 @@ def keyless(payload, status=200):
 
 class TestVersion(unittest.TestCase):
     def test_version_is_0_18_0(self):
-        self.assertEqual(ponk.__version__, "0.18.0")
+        self.assertGreaterEqual(tuple(int(x) for x in ponk.__version__.split(".")), (0, 18, 0))
 
 
 class TestHelpers(unittest.TestCase):

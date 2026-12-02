@@ -1,7 +1,7 @@
 # ponk (Rust)
 
 A thin client for the ponk public API: create and drive liquidity agents on
-Solana, Ethereum, Arbitrum, Base, BNB Chain and Robinhood Chain, read their
+Solana, Ethereum, Arbitrum, Base, BNB Chain, Robinhood Chain and Elysium, read their
 live positions, PnL and fees, and move funds home.
 
 One method per endpoint, typed results, four dependencies (plus two for webhook
@@ -124,7 +124,7 @@ println!("swept to {:?} sig {:?}", result.destination, result.signature);
 Agents run on Solana and on Ethereum, Arbitrum, Base, BNB Chain and Robinhood
 Chain. The chain words are `solana`, `ethereum`, `arbitrum`, `base`, `bsc` and
 `robinhood`; the EVM venues are `uniswap_v2`, `uniswap_v3`, `uniswap_v4`
-(Ethereum, Arbitrum, Robinhood Chain), `pancakeswap_v2`, `pancakeswap_v3`,
+(Ethereum, Arbitrum, Robinhood Chain, Elysium), `pancakeswap_v2`, `pancakeswap_v3`,
 `pancakeswap_infinity_cl`, `pancakeswap_infinity_bin` (BNB Chain) and
 `aerodrome_slipstream`,
 `aerodrome_classic` (Base). `ponk::evm` holds those tables and the id helpers.
@@ -361,7 +361,7 @@ signatures in the app and have no method here.
 ## Chains on the boards and trackers
 
 The agents leaderboard, Calls, the X Tracker and the Wallet Tracker cover
-Solana, BNB Chain, Base, Ethereum, Arbitrum and Robinhood Chain. The 0.15.0
+Solana, BNB Chain, Base, Ethereum, Arbitrum, Robinhood Chain and Elysium. The 0.15.0
 signatures are kept; the `_on` twins take `chains` (chain ids, or `["all"]`;
 `None` is every chain, or the saved filter on a signed-in read), and the query
 structs carry `chains`. Every answer has `chains`, the ids it covers. A token

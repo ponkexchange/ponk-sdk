@@ -19,7 +19,7 @@
 ---
 
 Official clients for the **ponk public API**. Create and drive liquidity
-agents on **Solana, Ethereum, Arbitrum, Base, BNB Chain and Robinhood Chain**
+agents on **Solana, Ethereum, Arbitrum, Base, BNB Chain, Robinhood Chain and Elysium**
 and **Perpetuals agents on Hyperliquid**, read their live positions, PnL and
 fees, and move funds home, from Python, Rust or the command line.
 
@@ -37,6 +37,7 @@ Meteora DAMM v2, Orca and Raydium.
 | Base | `base` | ETH | Aerodrome Slipstream `aerodrome_slipstream` · Aerodrome Classic `aerodrome_classic` |
 | BNB Chain | `bsc` | BNB | PancakeSwap v2 `pancakeswap_v2` · v3 `pancakeswap_v3` · Infinity CL `pancakeswap_infinity_cl` · Infinity Bin `pancakeswap_infinity_bin` |
 | Robinhood Chain | `robinhood` | ETH | Uniswap v2 `uniswap_v2` · v3 `uniswap_v3` · v4 `uniswap_v4` |
+| Elysium | `elysium` | HYPE | Uniswap v2 `uniswap_v2` · v3 `uniswap_v3` · v4 `uniswap_v4` |
 
 On a full-range venue (Meteora DAMM v2, Uniswap v2, PancakeSwap v2, Aerodrome
 Classic) a position is a share of the pool with no range, and an agent there
@@ -490,7 +491,7 @@ settings are, from 0.7.0.
 ## Chains on the boards and trackers
 
 The agents leaderboard, Calls, the X Tracker and the Wallet Tracker cover
-Solana, BNB Chain, Base, Ethereum, Arbitrum and Robinhood Chain. Each read
+Solana, BNB Chain, Base, Ethereum, Arbitrum, Robinhood Chain and Elysium. Each read
 takes `chains` (a list of chain ids, or `all`) and every answer says which
 chains it covers. A token is a Solana mint or an EVM token id
 (`eip155:<chain id>:0x...`), a wallet a Solana or an EVM address. A signed-in

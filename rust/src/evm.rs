@@ -25,23 +25,25 @@
 use std::fmt;
 
 /// Every chain word the API uses, Solana first.
-pub const CHAINS: [&str; 6] = ["solana", "ethereum", "arbitrum", "base", "bsc", "robinhood"];
+pub const CHAINS: [&str; 7] = ["solana", "ethereum", "arbitrum", "base", "bsc", "robinhood", "elysium"];
 
-/// The five EVM chains and their EIP-155 chain ids.
-pub const EVM_CHAINS: [(&str, u64); 5] = [
+/// The six EVM chains and their EIP-155 chain ids. Elysium is Kinetiq's L2
+/// settling to HyperEVM, gas in HYPE.
+pub const EVM_CHAINS: [(&str, u64); 6] = [
     ("ethereum", 1),
     ("arbitrum", 42161),
     ("base", 8453),
     ("bsc", 56),
     ("robinhood", 4663),
+    ("elysium", 99901),
 ];
 
 /// Each EVM venue id (the `dex` of an agent, a pool or a position) and the
 /// chains it runs on.
 pub const EVM_VENUES: [(&str, &[&str]); 9] = [
-    ("uniswap_v2", &["arbitrum", "robinhood", "ethereum"]),
-    ("uniswap_v3", &["arbitrum", "robinhood", "ethereum"]),
-    ("uniswap_v4", &["arbitrum", "robinhood", "ethereum"]),
+    ("uniswap_v2", &["arbitrum", "robinhood", "ethereum", "elysium"]),
+    ("uniswap_v3", &["arbitrum", "robinhood", "ethereum", "elysium"]),
+    ("uniswap_v4", &["arbitrum", "robinhood", "ethereum", "elysium"]),
     ("pancakeswap_v2", &["bsc"]),
     ("pancakeswap_v3", &["bsc"]),
     ("pancakeswap_infinity_cl", &["bsc"]),
@@ -88,8 +90,8 @@ pub const ONE_SIDED: [&str; 2] = ["below", "above"];
 /// position, venue to chains. On every other range venue a shape is kept on
 /// the agent and the position opens as one range.
 pub const SHAPE_VENUES: [(&str, &[&str]); 5] = [
-    ("uniswap_v3", &["arbitrum", "ethereum", "robinhood"]),
-    ("uniswap_v4", &["arbitrum", "ethereum"]),
+    ("uniswap_v3", &["arbitrum", "ethereum", "robinhood", "elysium"]),
+    ("uniswap_v4", &["arbitrum", "ethereum", "elysium"]),
     ("pancakeswap_v3", &["bsc"]),
     ("pancakeswap_infinity_cl", &["bsc"]),
     ("aerodrome_slipstream", &["base"]),
@@ -161,6 +163,7 @@ pub fn native_symbol(chain: &str) -> Option<&'static str> {
     match chain {
         "solana" => Some("SOL"),
         "bsc" => Some("BNB"),
+        "elysium" => Some("HYPE"),
         c if is_evm_chain(c) => Some("ETH"),
         _ => None,
     }
@@ -202,7 +205,7 @@ fn addr(value: &str, what: &str) -> Result<String, EvmError> {
 fn cid(chain: &str) -> Result<u64, EvmError> {
     chain_id(chain).ok_or_else(|| {
         EvmError(format!(
-            "'{chain}' is not an EVM chain; the chains are ethereum, arbitrum, base, bsc, robinhood"
+            "'{chain}' is not an EVM chain; the chains are ethereum, arbitrum, base, bsc, robinhood, elysium"
         ))
     })
 }
@@ -597,6 +600,11 @@ mod tests {
         assert_eq!(CHAINS[0], "solana");
         assert_eq!(native_symbol("bsc"), Some("BNB"));
         assert_eq!(native_symbol("robinhood"), Some("ETH"));
+        assert_eq!(native_symbol("elysium"), Some("HYPE"));
+        assert_eq!(chain_id("elysium"), Some(99901));
+        assert_eq!(native_token_id("elysium").unwrap(), "eip155:99901:0x0000000000000000000000000000000000000000");
+        assert!(is_shape_venue("uniswap_v4", "elysium"));
+        assert!(is_shape_venue("uniswap_v3", "elysium"));
         assert_eq!(native_symbol("solana"), Some("SOL"));
         assert_eq!(native_symbol("polygon"), None);
     }
@@ -667,7 +675,7 @@ mod tests {
         assert!(!is_full_range_venue("pancakeswap_infinity_bin"));
         assert_eq!(stake_reward_token("pancakeswap_infinity_bin"), None);
         assert!(!is_shape_venue("pancakeswap_infinity_bin", "bsc"));
-        assert_eq!(venue_chains("uniswap_v4").len(), 3);
+        assert_eq!(venue_chains("uniswap_v4").len(), 4);
         assert_eq!(venue_chains("aerodrome_slipstream"), ["base"]);
         assert!(venue_chains("meteora_dlmm").is_empty());
         assert!(is_full_range_venue("aerodrome_classic"));

@@ -33,7 +33,7 @@ use table::{age, dash, pct, price, render, sol, usd, usd_str, Align, DASH};
 #[command(
     name = "ponk",
     version,
-    about = "Ponk from the terminal: LP pools and agents on Solana (Meteora DLMM, Meteora DAMM v2, Orca, Raydium) and on Ethereum, Arbitrum, Base, BNB Chain and Robinhood Chain (Uniswap, PancakeSwap, Aerodrome), Perpetuals agents on Hyperliquid, the leaderboard."
+    about = "Ponk from the terminal: LP pools and agents on Solana (Meteora DLMM, Meteora DAMM v2, Orca, Raydium) and on Ethereum, Arbitrum, Base, BNB Chain, Robinhood Chain and Elysium (Uniswap, PancakeSwap, Aerodrome), Perpetuals agents on Hyperliquid, the leaderboard."
 )]
 struct Cli {
     /// API base URL.
@@ -166,7 +166,7 @@ enum Cmd {
         #[arg(long)]
         window: Option<String>,
         /// Only agents on these chains: a comma list of solana, ethereum,
-        /// arbitrum, base, bsc (or bnb), robinhood, or all. Ranks are
+        /// arbitrum, base, bsc (or bnb), robinhood, elysium, or all. Ranks are
         /// numbered again from 1 over the rows kept.
         #[arg(long)]
         chains: Option<String>,
@@ -184,7 +184,7 @@ enum Cmd {
     Chains,
     /// LP pools on an EVM chain, most 24h LP fees first.
     EvmPools {
-        /// ethereum, arbitrum, base, bsc or robinhood.
+        /// ethereum, arbitrum, base, bsc, robinhood or elysium.
         chain: String,
         /// One venue: uniswap_v2, uniswap_v3, uniswap_v4, pancakeswap_v2,
         /// pancakeswap_v3, pancakeswap_infinity_cl, pancakeswap_infinity_bin,
@@ -236,7 +236,7 @@ enum Cmd {
     CreateEvmAgent {
         #[arg(long)]
         name: String,
-        /// ethereum, arbitrum, base, bsc or robinhood.
+        /// ethereum, arbitrum, base, bsc, robinhood or elysium.
         #[arg(long)]
         chain: String,
         /// The venue id.
@@ -1389,7 +1389,7 @@ struct EvmCreate<'a> {
 /// refused with the fix and nothing is sent.
 fn evm_new_agent(a: &EvmCreate<'_>, wallet: &str, own_config: Option<serde_json::Value>) -> Result<ponk::NewAgent> {
     if !ponk::evm::is_evm_chain(a.chain) {
-        bail!("--chain is ethereum, arbitrum, base, bsc or robinhood. For a Solana agent use: ponk create-agent");
+        bail!("--chain is ethereum, arbitrum, base, bsc, robinhood or elysium. For a Solana agent use: ponk create-agent");
     }
     let chains = ponk::evm::venue_chains(a.dex);
     if !chains.is_empty() && !chains.contains(&a.chain) {

@@ -1,7 +1,7 @@
 # ponk-cli
 
-Ponk from the terminal, on Solana, Ethereum, Arbitrum, Base, BNB Chain and
-Robinhood Chain. The binary is `ponk`; every request goes through the
+Ponk from the terminal, on Solana, Ethereum, Arbitrum, Base, BNB Chain, Robinhood Chain and
+Elysium. The binary is `ponk`; every request goes through the
 [`ponk`](..) crate, so this is a renderer over the same public API the app and
 the SDKs use.
 
@@ -47,7 +47,7 @@ ponk feed-prefs set <ids | all>    save it (trade key)
 ponk whoami                        what the key is allowed to do
 ```
 
-On the EVM chains (`ethereum`, `arbitrum`, `base`, `bsc`, `robinhood`):
+On the EVM chains (`ethereum`, `arbitrum`, `base`, `bsc`, `robinhood`, `elysium`):
 
 ```
 ponk chains                        every chain, its gas coin and its venues

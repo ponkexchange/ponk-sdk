@@ -564,7 +564,7 @@ class PonkClient:
         copied with `copy_agent` without a second read.
 
         `chains` is a list of chain ids (`solana`, `ethereum`, `arbitrum`,
-        `base`, `bsc`, `robinhood`) or `"all"`; `None` is every chain. Under a
+        `base`, `bsc`, `robinhood`, `elysium`) or `"all"`; `None` is every chain. Under a
         filter the rows on other chains are dropped, `rank` is numbered again
         from 1 and `totals` are the totals of the rows kept. The answer's
         `chains` says which chains it covers.
@@ -2085,7 +2085,7 @@ class PonkClient:
     ) -> EvmBoard:
         """`GET /public/evm/{chain}/board?venue=`. One chain's pool board.
 
-        `chain` is `ethereum`, `arbitrum`, `base`, `bsc` or `robinhood`.
+        `chain` is `ethereum`, `arbitrum`, `base`, `bsc`, `robinhood` or `elysium`.
         `venue` keeps one venue's pools (an id from `ponk.evm.EVM_VENUES`
         that runs on that chain; any other raises `PonkBadRequestError`).
         Each `EvmPool` carries its CAIP id, fee tier, whether the fee is
@@ -2371,7 +2371,7 @@ class PonkClient:
         The grammar is closed and deterministic, with no language model:
         dollars (`$200`, `200 usd`, `$1.5k`), a pool count (`top 5`,
         `3 pools`, 1 to 10 per chain), one or more chains (`bnb`, `arbitrum`,
-        `base`, `ethereum`, `robinhood`, `solana`), optional venues
+        `base`, `elysium`, `ethereum`, `robinhood`, `solana`), optional venues
         (`pancakeswap v3`, `uniswap v4`, `aerodrome slipstream`), risk
         (`steady`, `balanced`, `aggressive`: a 6%, 3% and 1% range) or a
         range (`8%`). One amount

@@ -5,7 +5,8 @@
     "arbitrum",
     "base",
     "bsc",
-    "robinhood"
+    "robinhood",
+    "elysium"
   ],
   "all": true
 }

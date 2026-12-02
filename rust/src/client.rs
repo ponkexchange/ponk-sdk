@@ -2558,7 +2558,7 @@ impl Client {
 
     /// `GET /public/evm/{chain}/board?venue=`. One chain's pool board.
     ///
-    /// `chain` is `ethereum`, `arbitrum`, `base`, `bsc` or `robinhood`.
+    /// `chain` is `ethereum`, `arbitrum`, `base`, `bsc`, `robinhood` or `elysium`.
     /// `venue` keeps one venue's pools (an id from
     /// [`crate::evm::EVM_VENUES`] that runs on that chain; any other answers
     /// 400). Each [`EvmPool`] carries its CAIP id, fee tier, whether the fee
@@ -2686,7 +2686,7 @@ impl Client {
             Some(chain) if crate::evm::is_evm_chain(chain) => {}
             other => {
                 return Err(Error::InvalidArgument(format!(
-                    "chain must be one of ethereum, arbitrum, base, bsc, robinhood, got {}. \
+                    "chain must be one of ethereum, arbitrum, base, bsc, robinhood, elysium, got {}. \
                      For a Solana agent use create_agent.",
                     other.map(|c| format!("'{c}'")).unwrap_or_else(|| "none".into())
                 )))
@@ -2742,7 +2742,7 @@ impl Client {
     /// The grammar is closed and deterministic, with no language model:
     /// dollars (`$200`, `200 usd`, `$1.5k`), a pool count (`top 5`,
     /// `3 pools`, 1 to 10 per chain), one or more chains (`bnb`, `arbitrum`,
-    /// `base`, `ethereum`, `robinhood`, `solana`), optional venues, risk
+    /// `base`, `elysium`, `ethereum`, `robinhood`, `solana`), optional venues, risk
     /// (`careful`, `balanced`, `aggressive`) and a range (`8%`). One amount
     /// is the whole budget, split evenly across the chains named, or one
     /// amount goes in front of each chain (`$60 in bnb and $40 in solana`).
@@ -4970,7 +4970,7 @@ mod tests {
         assert_eq!(request_line(&raw), "GET /public/evm/chains HTTP/1.1");
         assert!(!raw.to_ascii_lowercase().contains("authorization:"), "{raw}");
         assert_eq!(chains.read_enabled, Some(true));
-        assert_eq!(chains.chains.len(), 6);
+        assert_eq!(chains.chains.len(), 7);
         let bsc = chains.chain("bsc").unwrap();
         assert_eq!((bsc.evm_chain_id, bsc.native_symbol.as_deref()), (Some(56), Some("BNB")));
         assert!(bsc.venues.iter().any(|v| v == "pancakeswap_v3"));

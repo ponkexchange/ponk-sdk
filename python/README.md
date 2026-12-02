@@ -1,7 +1,7 @@
 # ponk (Python)
 
 A thin client for the ponk public API: create and drive liquidity agents on
-Solana, Ethereum, Arbitrum, Base, BNB Chain and Robinhood Chain, read their
+Solana, Ethereum, Arbitrum, Base, BNB Chain, Robinhood Chain and Elysium, read their
 live positions, PnL and fees, and move funds home.
 
 Standard library only. No dependencies, no code generation, one method per
@@ -174,7 +174,7 @@ print("swept to", result.destination, "sig", result.signature)
 Agents run on Solana and on Ethereum, Arbitrum, Base, BNB Chain and Robinhood
 Chain. The chain words are `solana`, `ethereum`, `arbitrum`, `base`, `bsc` and
 `robinhood`; the EVM venues are `uniswap_v2`, `uniswap_v3`, `uniswap_v4`
-(Ethereum, Arbitrum, Robinhood Chain), `pancakeswap_v2`, `pancakeswap_v3`,
+(Ethereum, Arbitrum, Robinhood Chain, Elysium), `pancakeswap_v2`, `pancakeswap_v3`,
 `pancakeswap_infinity_cl`, `pancakeswap_infinity_bin` (BNB Chain) and
 `aerodrome_slipstream`,
 `aerodrome_classic` (Base). `ponk.evm` holds those tables and the id helpers.
@@ -411,7 +411,7 @@ account, both wallet signatures in the app.
 ## Chains on the boards and trackers
 
 The agents leaderboard, Calls, the X Tracker and the Wallet Tracker cover
-Solana, BNB Chain, Base, Ethereum, Arbitrum and Robinhood Chain. `chains` on
+Solana, BNB Chain, Base, Ethereum, Arbitrum, Robinhood Chain and Elysium. `chains` on
 `leaderboard`, `calls_feed`, `top_calls`, `callers_board`, `x_feed`,
 `x_trending`, `x_callers`, `wallets_feed` and `wallet_activity` is a list of
 chain ids or `"all"`; left out, a public read covers every chain and a

@@ -921,7 +921,7 @@ pub struct NewAgent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dry_run: Option<bool>,
     /// The chain of an agent on an EVM chain: `ethereum`, `arbitrum`, `base`,
-    /// `bsc` or `robinhood`. It must be a chain `dex` runs on and the chain
+    /// `bsc`, `robinhood` or `elysium`. It must be a chain `dex` runs on and the chain
     /// in `pool_address`. Leave unset for a Solana agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chain: Option<String>,
@@ -1080,7 +1080,7 @@ impl NewAgent {
 #[serde(default, rename_all = "camelCase")]
 pub struct EvmChain {
     /// The chain word every route takes: `solana`, `ethereum`, `arbitrum`,
-    /// `base`, `bsc` or `robinhood`.
+    /// `base`, `bsc`, `robinhood` or `elysium`.
     pub id: Option<String>,
     pub label: Option<String>,
     pub status: Option<String>,

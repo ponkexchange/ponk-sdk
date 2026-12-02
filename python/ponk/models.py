@@ -764,7 +764,7 @@ class Agent(Model):
     position pays nothing whatever this says.
 
     `chain` is always present: `solana`, `ethereum`, `arbitrum`, `base`,
-    `bsc` or `robinhood`. On an EVM agent `dex` is an EVM venue id,
+    `bsc`, `robinhood` or `elysium`. On an EVM agent `dex` is an EVM venue id,
     `pool_address` and `position_address` are CAIP ids (`ponk.evm`),
     `wallet_address` is still the owner's Solana login wallet (the account;
     the agent's own EVM address is on `agent_wallet`), `wallet_source` is
@@ -4314,7 +4314,7 @@ class EvmChain(Model):
     """One chain ponk has fixed an id for.
 
     `id` is the chain word every route takes (`solana`, `ethereum`,
-    `arbitrum`, `base`, `bsc`, `robinhood`), `evm_chain_id` the EIP-155 id
+    `arbitrum`, `base`, `bsc`, `robinhood`, `elysium`), `evm_chain_id` the EIP-155 id
     (`None` on Solana), `native_symbol` the gas coin, `venues` the venue ids
     that run there, and `reads_served` whether the pool board is answering
     for it right now.
@@ -5026,7 +5026,7 @@ class AgentPositions(Model):
 @dataclass
 class RegistryChain(Model):
     """A chain ponk runs agents on: `id` (`solana`, `ethereum`, `arbitrum`,
-    `robinhood`, `base`, `bsc`), `label`, `is_evm`, `evm_chain_id`,
+    `robinhood`, `base`, `bsc`, `elysium`), `label`, `is_evm`, `evm_chain_id`,
     `native_symbol`, `native_decimals`, `explorer` and `status`."""
 
     id: Optional[str] = None

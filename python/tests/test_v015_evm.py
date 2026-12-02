@@ -89,11 +89,12 @@ class TestIds(unittest.TestCase):
     def test_the_chain_ids_are_the_apis(self):
         self.assertEqual(
             evm.EVM_CHAIN_IDS,
-            {"ethereum": 1, "arbitrum": 42161, "base": 8453, "bsc": 56, "robinhood": 4663},
+            {"ethereum": 1, "arbitrum": 42161, "base": 8453, "bsc": 56, "robinhood": 4663, "elysium": 99901},
         )
         self.assertEqual(evm.CHAINS[0], "solana")
         self.assertEqual(evm.NATIVE_SYMBOL["bsc"], "BNB")
-        self.assertEqual({evm.NATIVE_SYMBOL[c] for c in evm.EVM_CHAINS if c != "bsc"}, {"ETH"})
+        self.assertEqual(evm.NATIVE_SYMBOL["elysium"], "HYPE")
+        self.assertEqual({evm.NATIVE_SYMBOL[c] for c in evm.EVM_CHAINS if c not in ("bsc", "elysium")}, {"ETH"})
 
     def test_the_v4_form_carries_the_manager_and_the_pool_id(self):
         manager = "0x000000000004444c5dc75cB358380D2e3dE08A90"
@@ -138,7 +139,7 @@ class TestIds(unittest.TestCase):
 
     def test_venues_know_their_chains_ranges_and_farms(self):
         self.assertEqual(evm.venue_chains("pancakeswap_infinity_cl"), ("bsc",))
-        self.assertEqual(set(evm.venue_chains("uniswap_v4")), {"arbitrum", "robinhood", "ethereum"})
+        self.assertEqual(set(evm.venue_chains("uniswap_v4")), {"arbitrum", "robinhood", "ethereum", "elysium"})
         self.assertEqual(evm.venue_chains("aerodrome_slipstream"), ("base",))
         self.assertEqual(evm.venue_chains("meteora_dlmm"), ())
         self.assertEqual(len(evm.EVM_VENUES), 9)

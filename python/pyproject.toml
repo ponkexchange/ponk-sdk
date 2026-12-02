@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ponk"
 dynamic = ["version"]
-description = "Python client for the ponk API: liquidity agents on Solana, Ethereum, Arbitrum, Base, BNB Chain and Robinhood Chain, and webhook verification."
+description = "Python client for the ponk API: liquidity agents on Solana, Ethereum, Arbitrum, Base, BNB Chain, Robinhood Chain and Elysium, and webhook verification."
 readme = "README.md"
 requires-python = ">=3.8"
 license = { text = "Apache-2.0" }

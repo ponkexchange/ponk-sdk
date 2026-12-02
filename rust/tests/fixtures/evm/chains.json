@@ -100,6 +100,22 @@
         "pancakeswap_v3",
         "pancakeswap_infinity_cl"
       ]
+    },
+    {
+      "evmChainId": 99901,
+      "explorer": "https://elysium.kinetiq.xyz",
+      "id": "elysium",
+      "inclusion": "fcfs_sequencer",
+      "l2Kind": "arbitrum_nitro",
+      "label": "Elysium",
+      "nativeSymbol": "HYPE",
+      "readsServed": true,
+      "status": "live",
+      "venues": [
+        "uniswap_v2",
+        "uniswap_v3",
+        "uniswap_v4"
+      ]
     }
   ],
   "marketSources": [

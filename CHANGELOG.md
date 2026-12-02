@@ -3,6 +3,14 @@
 Both clients carry the same version from 0.4.0 on. Python lives in
 `python/ponk/_version.py`, Rust in `rust/Cargo.toml`.
 
+## 0.19.0
+
+Elysium: LP agents on Kinetiq's L2 that settles to HyperEVM (chain id 99901, gas and funding in HYPE), on Uniswap v2, v3 and v4.
+
+- `elysium` is a chain everywhere a chain is taken: `CHAINS`, `EVM_CHAIN_IDS`, `NATIVE_SYMBOL` (HYPE), the Uniswap venues' chain lists, and the shape venues (several ranges as one position on Uniswap v3 and v4).
+- Pools, open cost, agents, feeds and the leaderboard accept and return `elysium` (Python and Rust clients, and the CLI's `--chain`).
+- Ponk moves no funds onto Elysium: fund an agent with HYPE bridged from HyperEVM with Kinetiq's bridge. Withdrawing back to HyperEVM waits out the rollup challenge period, about 5.5 days.
+
 ## 0.18.0
 
 Both clients and the `ponk-cli` crate. Perpetuals agents on Hyperliquid.

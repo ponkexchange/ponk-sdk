@@ -1,10 +1,10 @@
 [package]
 name = "ponk"
-version = "0.18.0"
+version = "0.19.0"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
-description = "Thin Rust client for the ponk public API: liquidity agents on Solana, Ethereum, Arbitrum, Base, BNB Chain and Robinhood Chain."
+description = "Thin Rust client for the ponk public API: liquidity agents on Solana, Ethereum, Arbitrum, Base, BNB Chain, Robinhood Chain and Elysium."
 readme = "README.md"
 repository = "https://github.com/ponkexchange/ponk-sdk"
 
