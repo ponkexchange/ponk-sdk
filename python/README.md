@@ -317,7 +317,9 @@ for w in p.warnings:        # a crowded side, a thin market, above 10x, little s
 
 # 3. Create. When p.needs_confirmation (above 10x, or a stop with little room
 #    before liquidation), show p.confirmation_warnings, have the user type
-#    the agent's name and send it as confirmation_text.
+#    perpetuals.confirmation_ask(p) and send it as confirmation_text.
+#    break_even=False or trail=False switches a step off; trail_fraction=0.05
+#    sets the trail 5% behind the best price.
 agent = ponk.create_perp_agent(coin="ETH", direction="short", leverage=2,
                                capital_usd="300", stop_loss_pct="4", take_profit_pct="8")
 
@@ -336,8 +338,11 @@ on the board). Two warnings need the user to acknowledge them: leverage above
 10x, and the stop-room warning, when the stop is inside the liquidation
 price but liquidation is closer than twice the stop's distance (a fast move
 can pass liquidation before the stop fills, and Liquidation Guard may cut
-part of the position before the stop does). One acknowledgement covers both:
-the agent's name as the user typed it, in `confirmation_text`. Only the
+part of the position before the stop does). The user types the
+acknowledgement, sent as `confirmation_text`: above 10x the sentence
+`perpetuals.HIGH_LEVERAGE_ACK_PHRASE` ("I understand a gap can liquidate
+me"), which covers every warning of that trade; at 10x or less the agent's
+name. `perpetuals.confirmation_ask(preview)` says which. Only the
 server knows the stop-room warning, because it reads the live price, so the
 preview is the authority: `perpetuals.needs_confirmation(preview)` reads its
 `needs_confirmation`, and `preview.confirmation_warnings` is what to show.
@@ -351,14 +356,14 @@ p = ponk.preview_perp_agent(**args)
 if p.ok and perpetuals.needs_confirmation(p):
     for w in p.confirmation_warnings:
         print(w)
-    typed = input("Type the agent's name to confirm: ")
+    typed = input("Type {0} to confirm: ".format(perpetuals.confirmation_ask(p)))
     agent = ponk.create_perp_agent(**args, confirmation_text=typed)
 ```
 
-Without it the server answers 422 with the warnings and "To go ahead, type
-the agent's name (NAME) to confirm." The name compares exactly after
-trimming, except its market ticker, which compares in any case (`btc`
-matches the default name `BTC`; `KPEPE Long 20x` matches `kPEPE Long 20x`).
+Without it the server answers 422 with the warnings and creates nothing.
+The sentence compares ignoring case, the spacing between words and a closing
+full stop. The name compares exactly after trimming, except its market
+ticker, which compares in any case (`btc` matches the default name `BTC`).
 A stop at or past the liquidation price (with the safety margin Liquidation
 Guard keeps) is refused, with a sentence naming a stop that would work.
 The user's stop is never loosened and Liquidation Guard never moves it. Once the trade is in profit the agent moves it to break-even and then trails it, only ever toward profit. Liquidation Guard judges the user's stop against the real liquidation price, places a stop of its own only when the user's would fire too close to liquidation or past it (or none rests), keeps one, moves only its own if it must re-place it, and cancels it once the user's stop fires first with room again. With two stops resting, the one that fires first is the position's stop. The ticket (`p.ticket`,
@@ -373,23 +378,35 @@ Perpetuals agent: paused, it opens nothing new and its resting stop and
 Liquidation Guard keep running. `perp_say("long btc 3x 500 stop 3")` is the
 same one-sentence answer as the app, Telegram and the MCP; an open that needs
 an acknowledgement (above 10x, or a 5x line whose stop leaves too little
-room) answers 422 with the warnings and creates nothing, and
-`perp_say(text, confirmation_text="BTC")`, the agent's name (its market)
-typed by the user, acknowledges them. `confirmation_text` is sent at any
+room) answers 422 with the warnings and creates nothing, and the same
+line again with `confirmation_text` typed by the user (above 10x the
+sentence, at 10x or less the agent's name, like `"BTC"`) acknowledges them. `confirmation_text` is sent at any
 leverage. `confirm=True` is for a close and never acknowledges a warning.
 Preview first is how a client shows the user the warnings: never send a
 `confirmation_text` the user typed without having shown them the preview's
-`confirmation_warnings`. The typed name acknowledges only the warnings that
-ticket raised.
+`confirmation_warnings`. It acknowledges only the warnings that ticket
+raised.
 
-Prices move. When an agent's decision feed says `perp_entry_needs_acknowledgement` ("Not opened yet: ..."), its trade now raises a warning (liquidation less than twice the stop away) that was not acknowledged when it was set up, and nothing opens until it is. Call `perp_acknowledge(agent_id)` without a name: its `confirmation_warnings` are what to show the user and `name` what they type; nothing changes. Then call it again with the name exactly as the user typed it (`confirmation_text`, `--confirm-name`), never filled in for them. The agent then opens on its next check with the stop the user chose. `perp_agent(id).config.acknowledged` lists the kinds acknowledged (`high_leverage`, `stop_room`).
+`perp_agent(id).config` carries `break_even`, `trail` and `trail_fraction`
+as the agent runs them, and `sol_funding` is set when the agent can be
+funded from a Solana wallet (signed in the app; a key never reaches it).
+`delete_agent(id)` on a Perpetuals agent is refused (`PonkConflictError`)
+while its Hyperliquid account holds a position or $0.01 or more, or a
+withdrawal is on its way: exit first. A practice agent always deletes.
+
+Public reads, no key: `perp_order_book("BTC", sig_figs=3)` is one market's
+book (bids and asks best first, mid, spread), and `perp_results()` is Ponk's
+live Perpetuals agents' real trades (entry, exit, realized after fees and
+funding, ROE), anonymous unless an owner shows a name.
+
+Prices move. When an agent's decision feed says `perp_entry_needs_acknowledgement` ("Not opened yet: ..."), its trade now raises a warning (liquidation less than twice the stop away) that was not acknowledged when it was set up, and nothing opens until it is. Call `perp_acknowledge(agent_id)` with nothing typed: its `confirmation_warnings` are what to show the user, and they type the sentence when `high_leverage` is true, otherwise `name`; nothing changes. Then call it again with exactly what the user typed (`confirmation_text`, `--confirm-name`), never filled in for them. The agent then opens on its next check with the stop the user chose. `perp_agent(id).config.acknowledged` lists the kinds acknowledged (`high_leverage`, `stop_room`).
 
 ```python
 ask = ponk.perp_acknowledge(agent.id)
 if ask.needs_confirmation:
     for w in ask.confirmation_warnings:
         print(w)
-    typed = input("Type the agent's name ({0}) to acknowledge: ".format(ask.name))
+    typed = input("Type {0} to acknowledge: ".format(perpetuals.confirmation_ask(ask)))
     print(ponk.perp_acknowledge(agent.id, confirmation_text=typed).sentence)
 ```
 
@@ -398,9 +415,9 @@ agents, long BTC and ETH, short SOL and HYPE, 3x")`, then
 `copilot_perp_start(plan.id)`, which moves no money and returns `sign_url`,
 the page where each agent is authorized and funded. A leg with
 `needs_confirmation` (above 10x, or the stop-room warning) starts only with
-its agent's name typed by the user after its `confirmation_warnings`, in
-`confirmations={leg_index: name}`, the leg's `name` as the plan prints it,
-like `{0: "BTC Long 20x"}`. Funding an agent waits for its
+what the user typed after its `confirmation_warnings`, in
+`confirmations={leg_index: text}`: above 10x the sentence "I understand a
+gap can liquidate me", otherwise the leg's `name` as the plan prints it. Funding an agent waits for its
 authorization, which sets the address its withdrawals go to. `copilot_fleet(id).perp`
 reads every agent live; `copilot_tighten_agent_stops`, `copilot_pause_fleet`,
 `copilot_resume_fleet` and `copilot_stop_fleet` act on all of them.

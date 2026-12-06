@@ -483,3 +483,74 @@ fn the_agent_config_carries_what_was_acknowledged() {
     let older: PerpAgent = decode(r#"{"id":"a","config":{"coin":"BTC"}}"#);
     assert!(older.config.unwrap().acknowledged.is_empty());
 }
+
+// 0.20.0: parity with the live API.
+
+#[test]
+fn above_10x_the_sentence_is_asked_and_the_trail_is_checked() {
+    assert_eq!(perpetuals::HIGH_LEVERAGE_ACK_PHRASE, "I understand a gap can liquidate me");
+    assert_eq!(perpetuals::confirmation_ask(true, "BTC"), perpetuals::HIGH_LEVERAGE_ACK_PHRASE);
+    assert_eq!(perpetuals::confirmation_ask(false, "BTC"), "BTC");
+    assert!(PerpTrade::new("BTC", "long", 3, "200", "3").trail_fraction(0.05).check().is_ok());
+    assert!(matches!(
+        PerpTrade::new("BTC", "long", 3, "200", "3").trail_fraction(0.6).check(),
+        Err(Error::InvalidArgument(s)) if s.contains("0.2% and 50%")
+    ));
+    let ack: ponk::PerpAcknowledged = decode(r#"{"ok":false,"needsConfirmation":true,"highLeverage":true,"name":"BTC"}"#);
+    assert_eq!(ack.high_leverage, Some(true));
+}
+
+#[tokio::test]
+async fn stop_management_is_sent_only_when_set_and_read_back() {
+    let (base, h) = one_shot(
+        r#"{"ok":true,"network":"mainnet","practice":false,"name":"BTC","ticket":{"highLeverage":false},"needsConfirmation":false,
+        "warnings":[],"confirmationWarnings":[],"breakEven":false,"trail":true,"trailFraction":0.05,"breakEvenAtPx":null,"trailStartsAtPx":106.0}"#,
+    );
+    let t = PerpTrade::new("BTC", "long", 3, "200", "3").break_even(false).trail_fraction(0.05);
+    let p = Client::new(&base, "ponk_live_k").unwrap().preview_perp_agent(&t).await.unwrap();
+    let body = body_of(&h.join().unwrap());
+    assert_eq!(body["breakEven"], false);
+    assert_eq!(body["trailFraction"], 0.05);
+    assert!(body.get("trail").is_none(), "left unset means the server's default");
+    assert_eq!((p.break_even, p.trail_fraction, p.break_even_at_px, p.trail_starts_at_px), (Some(false), Some(0.05), None, Some(106.0)));
+}
+
+#[test]
+fn the_agent_carries_its_settings_solana_funding_and_payout() {
+    let a: PerpAgent = decode(
+        r#"{"id":"a","status":"active","solFunding":{"maxUsd":250,"dailyMaxUsd":1000},
+        "config":{"coin":"BTC","breakEven":true,"trail":false,"trailFraction":0.03,"acknowledged":[]}}"#,
+    );
+    let f = a.sol_funding.unwrap();
+    assert_eq!((f.max_usd, f.daily_max_usd), (Some(250), Some(1000)));
+    let c = a.config.unwrap();
+    assert_eq!((c.break_even, c.trail, c.trail_fraction), (Some(true), Some(false), Some(0.03)));
+    let none: PerpAgent = decode(r#"{"id":"a","solFunding":null}"#);
+    assert!(none.sol_funding.is_none());
+    let e: ponk::PerpExit = decode(r#"{"status":"requested","destination":"Sol1","solanaPayout":{"wallet":"Sol1","usdcAccount":"Usdc1"},"exitFeeBps":100}"#);
+    assert_eq!(e.solana_payout.unwrap().usdc_account.as_deref(), Some("Usdc1"));
+}
+
+#[tokio::test]
+async fn the_order_book_and_results_are_public() {
+    let (base, h) = one_shot(
+        r#"{"market":"perp:hyperliquid:BTC","coin":"BTC","asOf":1,"bids":[{"px":100.0,"sz":0.5,"n":1}],"asks":[{"px":101.0,"sz":2.0,"n":3}],"mid":100.5,"spread":1.0}"#,
+    );
+    let b = Client::public(&base).unwrap().perp_order_book("BTC", Some(3)).await.unwrap();
+    let raw = h.join().unwrap();
+    assert_eq!(request_line(&raw), "GET /public/perp/markets/BTC/book?sigFigs=3 HTTP/1.1");
+    assert!(!raw.to_ascii_lowercase().contains("authorization:"));
+    assert_eq!((b.bids[0].px, b.asks[0].n, b.mid), (Some(100.0), Some(3), Some(100.5)));
+    assert!(matches!(Client::public("http://127.0.0.1:9").unwrap().perp_order_book("BTC", Some(7)).await, Err(Error::InvalidArgument(_))));
+
+    let (base, h) = one_shot(
+        r#"{"asOf":1,"market":null,"rows":[{"identity":{"name":null,"slug":null},"coin":"ETH","side":"short","leverage":2,"status":"open",
+        "openedAt":"2026-12-02T10:00:00+00:00","closedAt":null,"entryPx":3000.0,"exitPx":null,"realizedUsd":null,"roePct":null,"marginUsd":150.0}],
+        "summary":{"closed":0,"won":0,"realizedUsd":null}}"#,
+    );
+    let r = Client::public(&base).unwrap().perp_results(None, Some(5)).await.unwrap();
+    assert_eq!(request_line(&h.join().unwrap()), "GET /public/perp/results?limit=5 HTTP/1.1");
+    assert_eq!(r.rows[0].realized_usd, None);
+    assert_eq!(r.summary.unwrap().realized_usd, None);
+    assert!(matches!(Client::public("http://127.0.0.1:9").unwrap().perp_results(None, Some(101)).await, Err(Error::InvalidArgument(_))));
+}

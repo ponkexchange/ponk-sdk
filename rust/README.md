@@ -271,14 +271,17 @@ Leverage goes up to the market's own maximum on Hyperliquid (`max_leverage`
 on the board). Two warnings need the user to acknowledge them: leverage above
 10x, and the stop-room warning, when the stop is inside the liquidation price
 but liquidation is closer than twice the stop's distance (a fast move can
-pass liquidation before the stop fills). One acknowledgement covers both: the
-agent's name as the user typed it, in `PerpTrade::confirmation_text`. Only
+pass liquidation before the stop fills). The user types the acknowledgement,
+set as `PerpTrade::confirmation_text`: above 10x the sentence
+`perpetuals::HIGH_LEVERAGE_ACK_PHRASE` ("I understand a gap can liquidate
+me"), which covers every warning of that trade; at 10x or less the agent's
+name. `perpetuals::confirmation_ask(high_leverage, name)` says which. Only
 the server knows the stop-room warning, because it reads the live price, so
 the preview is the authority: `perpetuals::needs_confirmation(&preview)`
 reads its `needs_confirmation`, and `preview.confirmation_warnings` is what
 to show. `perpetuals::needs_confirmation(n)` with a leverage answers only the
-above-10x half. Without the name the server answers 422 with the warnings
-and "To go ahead, type the agent's name (NAME) to confirm." A stop at or past
+above-10x half. Without it the server answers 422 with the warnings and
+creates nothing. A stop at or past
 the liquidation price is refused, naming a stop that would work. The user's
 stop is never loosened and Liquidation Guard never moves it. Once the trade is
 in profit the agent moves it to break-even and then trails it, only ever
@@ -288,8 +291,11 @@ fire too close to liquidation or past it (or none rests), keeps one, moves
 only its own if it must re-place it, and cancels it once the user's stop
 fires first with room again. With two stops resting, the one that fires first is the
 position's stop. Preview first is how a client shows the user the warnings:
-never set a typed name the user has not been shown the preview's
-`confirmation_warnings` for.
+never set a confirmation the user has not been shown the preview's
+`confirmation_warnings` for. Break-even and the trailing stop are on unless
+`PerpTrade::break_even(false)` or `PerpTrade::trail(false)`;
+`PerpTrade::trail_fraction(0.05)` sets the trail 5% behind the best price.
+The preview answers them with `break_even_at_px` and `trail_starts_at_px`.
 
 ```rust,no_run
 use ponk::perpetuals::{self, PerpTrade};
@@ -315,17 +321,31 @@ async fn acknowledged(ponk: &ponk::Client, typed: String) -> Result<(), ponk::Er
 The ticket (`preview.ticket`, `agent.ticket_figures`, a plan leg's `ticket`)
 carries `needs_confirmation`, `stop_room_warning` and `atr_warning`, and
 `perp_agent(id).config.warnings` is what the agent was warned about when it
-was created. `perp_say_confirmed(text, name)` sends the typed name at any
-leverage.
+was created. `perp_say_confirmed(text, typed)` sends what the user typed at
+any leverage.
+
+`perp_agent(id).sol_funding` is set when the agent can be funded from a
+Solana wallet (signed in the app; a key never reaches it), and an exit's
+`solana_payout` names the Solana wallet a Solana-payout agent pays.
+`delete_agent(id)` on a Perpetuals agent is refused (409) while its
+Hyperliquid account holds a position or $0.01 or more, or a withdrawal is on
+its way: exit first. A practice agent always deletes.
+
+Public reads, no key: `perp_order_book("BTC", Some(3))` is one market's book
+(bids and asks best first, mid, spread) and `perp_results(None, Some(20))` is
+Ponk's live Perpetuals agents' real trades, anonymous unless an owner shows a
+name. In the CLI: `ponk perpetuals book BTC --sig-figs 3` and
+`ponk perpetuals results --market BTC`.
 
 Prices move. When an agent's decision feed says
 `perp_entry_needs_acknowledgement` ("Not opened yet: ..."), its trade now
 raises a warning (liquidation less than twice the stop away) that was not
 acknowledged when it was set up, and nothing opens until it is.
 `perp_acknowledge(id, None)` answers the warnings to show the user
-(`confirmation_warnings`) and the `name` they type, changing nothing; the same
-call with `Some(typed)`, the name exactly as the user typed it (never filled in
-for them), acknowledges them, and the agent opens on its next check with the
+(`confirmation_warnings`) and what they type (with `high_leverage` the
+sentence, otherwise `name`), changing nothing; the same call with
+`Some(typed)`, exactly as the user typed it (never filled in for them),
+acknowledges them, and the agent opens on its next check with the
 stop the user chose. `perp_agent(id).config.acknowledged` lists the kinds
 acknowledged (`high_leverage`, `stop_room`).
 
@@ -348,8 +368,8 @@ A fleet from one sentence: `copilot_perp_plan`, then `copilot_perp_start`,
 which moves no money and returns `sign_url`. A leg with `needs_confirmation`
 (above 10x, or the stop-room warning, its `confirmation_warnings` say which)
 starts only through `copilot_perp_start_confirmed` with
-its agent's typed name by leg index, the leg's `name` as the plan prints it
-(`BTC Long 20x`). `copilot_tighten_agent_stops` answers
+what the user typed by leg index: above 10x the sentence, otherwise the
+leg's `name` as the plan prints it. `copilot_tighten_agent_stops` answers
 each agent's sentence in `answers`. Funding an agent waits for its
 authorization, which sets the address its withdrawals go to.
 

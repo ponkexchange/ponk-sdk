@@ -81,11 +81,14 @@ Perpetuals on Hyperliquid
 A Perpetuals agent is one typed trade: `create_perp_agent(coin="BTC",
 direction="long", leverage=3, capital_usd=500, stop_loss_pct=3)`. The server
 builds the ticket from live prices and refuses one its gates refuse, with a
-sentence. Leverage goes up to the market's own maximum. Above 10x, or
-when the stop leaves liquidation closer than twice its own distance (the
-stop-room warning), the server asks for the agent's name, typed by the user
-after reading the warnings, as `confirmation_text`: one name acknowledges
-both. The preview is the authority on whether it is needed
+sentence. Leverage goes up to the market's own maximum. Above 10x the server
+asks for the sentence "I understand a gap can liquidate me", typed by the
+user after reading the warnings, as `confirmation_text`; it acknowledges
+every warning of that trade. At 10x or less, a stop that leaves liquidation
+closer than twice its own distance (the stop-room warning) is acknowledged
+with the agent's name instead (`ponk.perpetuals.confirmation_ask` says
+which). Break-even and the trailing stop are on unless `break_even=False`
+or `trail=False`; `trail_fraction` sets the trail distance. The preview is the authority on whether it is needed
 (`needs_confirmation`, `confirmation_warnings`), and the preview and the new
 agent carry everything the confirm step warns about in `warnings`. A stop
 at or past the liquidation price is refused, naming a stop that would work;
@@ -95,7 +98,7 @@ close to liquidation or past it, keeps one, moves only its own, and cancels
 it once the user's stop fires first with room again); once the trade is in profit the
 agent moves the stop to break-even and then trails it, only ever toward
 profit. An entry held by `perp_entry_needs_acknowledgement` is
-acknowledged with `perp_acknowledge`, the name typed by the user. A key
+acknowledged with `perp_acknowledge`, with what the user typed. A key
 creates the agent and can preview, close, tighten the stop, pause, resume and
 exit it, but the agent trades nothing until its owner authorizes it in the
 app with their wallet and funds its Hyperliquid account: that authorization
@@ -128,6 +131,8 @@ from .models import (  # 0.18.0, Perpetuals
     PerpDecision,
     PerpExit,
     PerpExitCard,
+    PerpOrderBook,
+    PerpResults,
     PerpFleetPlan,
     PerpFleetStop,
     PerpFundingHistory,
@@ -2746,6 +2751,38 @@ class PonkClient:
             self._request("POST", "/public/perp/parse", body={"text": text})
         )
 
+    def perp_order_book(self, market: str, sig_figs: Optional[int] = None) -> PerpOrderBook:
+        """`GET /public/perp/markets/{id}/book`. One market's order book now,
+        bids and asks best first, with the mid and the spread.
+
+        `sig_figs` groups prices to 2 to 5 significant figures (Hyperliquid's
+        own range, `ponk.perpetuals.BOOK_SIG_FIGS`); left out it is full
+        precision. Public, no key. (`perp_book` is the curated wallets' long
+        and short book, a different read.)
+        """
+        if sig_figs is not None and sig_figs not in _perp.BOOK_SIG_FIGS:
+            raise ValueError("sig_figs is 2 to 5, or None for full precision")
+        return PerpOrderBook.from_dict(
+            self._request(
+                "GET",
+                "/public/perp/markets/{0}/book".format(_seg(market)),
+                params={"sigFigs": sig_figs},
+            )
+        )
+
+    def perp_results(self, market: Optional[str] = None, limit: Optional[int] = None) -> PerpResults:
+        """`GET /public/perp/results`. Ponk's live Perpetuals agents' real
+        trades, newest first: entry and exit, realized after Hyperliquid's
+        trading fees and funding, ROE on the margin. `market` narrows it to
+        one (`BTC` or `perp:hyperliquid:BTC`); `limit` is 1 to 100 (50 by
+        default). Anonymous unless an owner shows a name. Public, no key.
+        """
+        if limit is not None and not (1 <= int(limit) <= _perp.MAX_RESULTS):
+            raise ValueError("limit is 1 to 100")
+        return PerpResults.from_dict(
+            self._request("GET", "/public/perp/results", params={"market": market, "limit": limit})
+        )
+
     def perp_agents(self) -> List[PerpAgentRow]:
         """`GET /v1/perp-agents`. Your Perpetuals agents, newest first, each
         with its market, side, leverage, capital, state, realized net and
@@ -2806,6 +2843,9 @@ class PonkClient:
         name: Optional[str] = None,
         practice: bool = False,
         confirmation_text: Optional[str] = None,
+        break_even: Optional[bool] = None,
+        trail: Optional[bool] = None,
+        trail_fraction: Optional[float] = None,
     ) -> PerpPreview:
         """`POST /v1/perp-agents/preview`. Every create gate on live prices,
         creating nothing.
@@ -2817,7 +2857,10 @@ class PonkClient:
         funding or volume, above 10x, a stop with little room before
         liquidation), `needs_confirmation` (above 10x OR with the stop-room
         warning, create needs `confirmation_text`) and
-        `confirmation_warnings`, the warnings the typed name acknowledges.
+        `confirmation_warnings`, the warnings the typed text acknowledges,
+        and the stop management (`break_even`, `trail`, `trail_fraction`,
+        with `break_even_at_px` and `trail_starts_at_px`, where each step
+        would first move the stop).
         Only the server knows the stop-room warning, so read
         `needs_confirmation` here rather than guessing from the leverage.
         `ok` false carries the sentence the gates refused it with (a stop
@@ -2838,6 +2881,9 @@ class PonkClient:
                     name,
                     practice,
                     confirmation_text,
+                    break_even,
+                    trail,
+                    trail_fraction,
                 ),
             )
         )
@@ -2854,6 +2900,9 @@ class PonkClient:
         name: Optional[str] = None,
         practice: bool = False,
         confirmation_text: Optional[str] = None,
+        break_even: Optional[bool] = None,
+        trail: Optional[bool] = None,
+        trail_fraction: Optional[float] = None,
     ) -> PerpCreated:
         """`POST /v1/perp-agents`. Create a typed trade as a Perpetuals agent.
 
@@ -2873,11 +2922,13 @@ class PonkClient:
         is inside liquidation but liquidation is closer than twice the
         stop's distance), the warnings must be acknowledged: preview first,
         show the user the preview's `confirmation_warnings`, have them type
-        the agent's name and pass it as `confirmation_text`. One name
-        acknowledges every such warning. Without it the server answers 422
-        with the warnings and "To go ahead, type the agent's name (NAME) to
-        confirm." The name compares exactly after trimming, except its
-        market ticker, which compares in any case ("btc" matches "BTC").
+        what is asked and pass it as `confirmation_text`. Above 10x that is
+        the sentence "I understand a gap can liquidate me" (compared
+        ignoring case, the spacing between words and a closing full stop),
+        which acknowledges every warning of the trade; at 10x or less it is
+        the agent's name, compared exactly after trimming except its market
+        ticker, which compares in any case ("btc" matches "BTC"). Without it
+        the server answers 422 with the warnings and creates nothing.
         PREVIEW FIRST is how a client shows the user the warnings: never
         send a `confirmation_text` the user typed without having shown them
         that preview's `confirmation_warnings`. The name acknowledges only
@@ -2888,7 +2939,9 @@ class PonkClient:
         liquidation or past it, keeps one, moves only its own, and cancels it
         once the user's stop fires first with room again. Once the trade is in profit the
         agent moves the stop to break-even and then trails it, only ever
-        toward profit. `warnings` says what the
+        toward profit: `break_even` (at +1R) and `trail` (from +2R,
+        `trail_fraction` behind the best price, 0.002 to 0.5, default 0.03)
+        are on unless set False. `warnings` says what the
         agent opens with a warning about. Needs a `trade` key; an
         agent created with a key is on the API rates, which `fees` states.
 
@@ -2911,6 +2964,9 @@ class PonkClient:
                     name,
                     practice,
                     confirmation_text,
+                    break_even,
+                    trail,
+                    trail_fraction,
                 ),
             )
         )
@@ -2929,8 +2985,9 @@ class PonkClient:
         needs an acknowledgement (above 10x, or at any leverage a stop that
         leaves liquidation closer than twice its distance) answers 422 with
         the warnings first and creates nothing; the same sentence again with
-        `confirmation_text`, the agent's name typed by the user (its market,
-        like `"BTC"`, in any case), acknowledges them. `confirmation_text`
+        `confirmation_text` typed by the user acknowledges them: above 10x
+        the sentence "I understand a gap can liquidate me", at 10x or less
+        the agent's name (its market, like `"BTC"`, in any case). `confirmation_text`
         is sent whenever it is given, at any leverage. `confirm=True` alone
         never acknowledges a warning. Needs a `trade` key. The server parses
         the sentence, so leverage and the stop are checked there.
@@ -2966,10 +3023,11 @@ class PonkClient:
         its trade now raises a warning (liquidation less than twice the stop
         away) that was not acknowledged then; nothing opens until it is.
         Call this first WITHOUT `confirmation_text`: the answer's
-        `confirmation_warnings` are the warnings to show the user and
-        `name` the name they type; nothing changes. Then call again with
-        `confirmation_text`, the name exactly as the user typed it, never
-        filled in for them. A name that does not match changes nothing
+        `confirmation_warnings` are the warnings to show the user, and they
+        type the sentence "I understand a gap can liquidate me" when
+        `high_leverage` is true, otherwise `name`; nothing changes. Then
+        call again with `confirmation_text`, exactly as the user typed it,
+        never filled in for them. Text that does not match changes nothing
         (`ok` false again). A match records the warnings and the agent opens
         on its next check with the stop the user chose; the stop and every
         other setting stay as they are. Moves no funds. Needs a `trade` key.
@@ -3008,7 +3066,9 @@ class PonkClient:
         Liquidation Guard keep running), then over its next ticks it closes
         what is open, settles, takes the exit fee only if it ever traded,
         and withdraws the rest to the withdrawal address proven in its
-        authorization (`destination`); no other address can be named.
+        authorization (`destination`), or as USDC to the owner's Solana
+        wallet when the authorization names a Solana payout
+        (`solana_payout`); no other address can be named.
         Returns at once: read `perp_agent(id).exit`. An exit already open
         answers that exit. A practice agent holds no funds (422). Needs a
         `trade` key.
@@ -3166,8 +3226,12 @@ class PonkClient:
         """`DELETE /v1/agents/{id}`. Delete a finished agent.
 
         Refused with `PonkConflictError` while the agent still holds an open
-        position or a balance: exit and withdraw first. Deleting never moves
-        funds. Needs a `trade` key.
+        position or a balance: exit and withdraw first. A Perpetuals agent is
+        refused while its Hyperliquid account holds an open position or
+        $0.01 or more (perpetuals value plus spot USDC), a withdrawal is on
+        its way, or the account cannot be read; a practice one, or one never
+        authorized, always deletes. Deleting never moves funds. Needs a
+        `trade` key.
         """
         self._request("DELETE", "/v1/agents/{0}".format(_seg(agent_id)))
 
@@ -4660,6 +4724,9 @@ def _perp_body(
     name: Optional[str],
     practice: bool,
     confirmation_text: Optional[str] = None,
+    break_even: Optional[bool] = None,
+    trail: Optional[bool] = None,
+    trail_fraction: Optional[float] = None,
 ) -> Dict[str, Any]:
     # Only the shape is checked here. Every gate is the server's, including
     # the market's maximum leverage, the stop against liquidation and the
@@ -4679,6 +4746,13 @@ def _perp_body(
         body["name"] = name
     if confirmation_text is not None:
         body["confirmationText"] = confirmation_text
+    # Left out, the server runs its defaults (both on, the trail 3%).
+    if break_even is not None:
+        body["breakEven"] = bool(break_even)
+    if trail is not None:
+        body["trail"] = bool(trail)
+    if trail_fraction is not None:
+        body["trailFraction"] = _perp.check_trail_fraction(trail_fraction)
     return body
 
 

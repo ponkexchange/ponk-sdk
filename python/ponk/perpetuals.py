@@ -12,8 +12,12 @@ Hyperliquid (the server checks that). Two warnings need the user to
 acknowledge them: leverage above 10x, and the stop-room warning (a stop
 inside the liquidation price, but with liquidation closer than twice the
 stop's distance, where a fast move can pass liquidation before the stop
-fills). One acknowledgement covers both: the agent's name, typed by the
-user after reading the warnings, sent as `confirmation_text`. A stop at or
+fills). Each is acknowledged by text the user types after reading the
+warnings, sent as `confirmation_text`: above 10x the sentence
+`HIGH_LEVERAGE_ACK_PHRASE` ("I understand a gap can liquidate me"), which
+covers every warning of that trade and is compared ignoring case, the
+spacing between words and a closing full stop; at 10x or less, the agent's
+name. `confirmation_ask(preview)` says which. A stop at or
 past the liquidation price (with the safety margin Liquidation Guard keeps)
 is still refused, with a sentence naming a stop that would work. The
 user's stop is never loosened and Liquidation Guard never moves it. Once
@@ -26,8 +30,14 @@ the user's stop fires first with room again.
 Only the server knows the stop-room warning, because it reads the live
 price, so the preview is the authority: `needs_confirmation(preview)` reads
 the preview's own `needs_confirmation`, and `preview.confirmation_warnings`
-is what the typed name acknowledges. `needs_confirmation(leverage)` with a
+is what the typed text acknowledges. `needs_confirmation(leverage)` with a
 whole number answers the leverage half only.
+
+Break-even and the trailing stop are the agent's own stop management: once
+the trade has gained its stop distance (1R) the stop moves to break-even,
+and from 2R it trails the best price, `DEFAULT_TRAIL_FRACTION` behind
+unless `trail_fraction` says otherwise. Both are on unless
+`break_even=False` or `trail=False`.
 
     from ponk import perpetuals
 
@@ -36,6 +46,7 @@ whole number answers the leverage half only.
     perpetuals.needs_confirmation(20)        # True: above 10x
     perpetuals.needs_confirmation(preview)   # the server's answer, both warnings
     perpetuals.HIGH_LEVERAGE_WARNING         # the sentence to show first above 10x
+    perpetuals.confirmation_ask(preview)     # what the user types: the gap sentence, or the name
 
 Units, everywhere on the Perpetuals routes: decimal figures the server keeps
 exactly (capital, realized net, balances, ledger amounts) arrive as strings;
@@ -53,7 +64,13 @@ __all__ = [
     "VENUE",
     "HIGH_LEVERAGE_ABOVE",
     "HIGH_LEVERAGE_WARNING",
+    "HIGH_LEVERAGE_ACK_PHRASE",
     "MIN_CAPITAL_USD",
+    "DEFAULT_TRAIL_FRACTION",
+    "TRAIL_FRACTION_MIN",
+    "TRAIL_FRACTION_MAX",
+    "BOOK_SIG_FIGS",
+    "MAX_RESULTS",
     "DIRECTIONS",
     "MARKET_SORTS",
     "CANDLE_INTERVALS",
@@ -65,21 +82,43 @@ __all__ = [
     "check_leverage",
     "needs_confirmation",
     "check_direction",
+    "check_trail_fraction",
+    "confirmation_ask",
 ]
 
 #: The one Perpetuals venue.
 VENUE = "hyperliquid"
 
 #: Above this leverage the server asks for the high leverage warning to be
-#: acknowledged with the agent's typed name. It is not a cap: an agent can
-#: run up to its market's own maximum on Hyperliquid.
+#: acknowledged with `HIGH_LEVERAGE_ACK_PHRASE`, typed by the user. It is not
+#: a cap: an agent can run up to its market's own maximum on Hyperliquid.
 HIGH_LEVERAGE_ABOVE = 10
 
 #: The high leverage warning, word for word as the server and the app state
-#: it on the confirm step above 10x. Show it before asking for the name.
+#: it on the confirm step above 10x. Show it before asking for the sentence.
 HIGH_LEVERAGE_WARNING = (
     "Above 10x a sudden 4% price jump can pass the liquidation price before any stop fills."
 )
+
+#: What the user types to acknowledge a trade above 10x (a 20x position is
+#: liquidated about 3.75% away, so one 4% gap passes the stop and liquidation
+#: together). The server compares it ignoring case, the spacing between
+#: words and a closing full stop; the agent's name no longer acknowledges it.
+HIGH_LEVERAGE_ACK_PHRASE = "I understand a gap can liquidate me"
+
+#: How far the trailing stop sits behind the best price when not set: 3%.
+DEFAULT_TRAIL_FRACTION = 0.03
+
+#: The trail distance the server takes, as a fraction: 0.2% to 50%.
+TRAIL_FRACTION_MIN = 0.002
+TRAIL_FRACTION_MAX = 0.5
+
+#: The order book groupings Hyperliquid serves (`sig_figs`); absent is full
+#: precision.
+BOOK_SIG_FIGS: Tuple[int, ...] = (2, 3, 4, 5)
+
+#: At most this many public trades per `perp_results` read.
+MAX_RESULTS = 100
 
 #: Hyperliquid's smallest order, in USDC: the least an agent trades with.
 MIN_CAPITAL_USD = 10
@@ -172,3 +211,40 @@ def check_direction(direction: Any) -> str:
     if direction not in DIRECTIONS:
         raise ValueError("Say long or short.")
     return direction
+
+
+def check_trail_fraction(fraction: Any) -> float:
+    """`fraction` as a float from 0.002 to 0.5 (0.03 is 3%), else
+    `ValueError` with the server's sentence."""
+    if isinstance(fraction, bool) or not isinstance(fraction, (int, float)):
+        raise ValueError("trail_fraction is a fraction, like 0.03 for 3%, got {0!r}".format(fraction))
+    f = float(fraction)
+    if not (TRAIL_FRACTION_MIN <= f <= TRAIL_FRACTION_MAX):
+        raise ValueError("The trail must sit between 0.2% and 50% behind the best price.")
+    return f
+
+
+def confirmation_ask(preview: Any) -> str:
+    """What the user types to go ahead with a trade that needs it.
+
+    Given a preview, a ticket, a copilot leg or an acknowledge answer (or the
+    same as dicts): `HIGH_LEVERAGE_ACK_PHRASE` when the trade is above 10x
+    (`high_leverage`), otherwise the agent's `name`. The user types it; a
+    client never fills it in.
+    """
+    def get(obj: Any, *keys: str) -> Any:
+        for k in keys:
+            if isinstance(obj, Mapping) and k in obj:
+                return obj[k]
+            if not isinstance(obj, Mapping) and hasattr(obj, k):
+                return getattr(obj, k)
+        return None
+
+    ticket = get(preview, "ticket")
+    high = get(preview, "high_leverage", "highLeverage")
+    if high is None and ticket is not None and not isinstance(ticket, str):
+        high = get(ticket, "high_leverage", "highLeverage")
+    if high is True:
+        return HIGH_LEVERAGE_ACK_PHRASE
+    name = get(preview, "name")
+    return name if isinstance(name, str) and name else "the agent's name"

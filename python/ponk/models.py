@@ -5455,7 +5455,9 @@ class PerpTicket(Model):
     price. `sentence` is the ticket said plainly.
 
     `needs_confirmation` is true above 10x or with the stop-room warning,
-    where create needs the agent's name typed as `confirmation_text`.
+    where create needs `confirmation_text` typed by the user: above 10x
+    (`high_leverage`) the sentence "I understand a gap can liquidate me",
+    otherwise the agent's name.
     `stop_room_warning` is set when the stop is inside the liquidation price
     but liquidation is closer than twice the stop's distance (a fast move
     can pass liquidation before the stop fills); `atr_warning` when the stop
@@ -5503,15 +5505,20 @@ class PerpPreview(Model):
     confirm step warns about, never a refusal (a crowded side, a thin market,
     unknown funding or volume, above 10x, a stop with little room before
     liquidation). `needs_confirmation` is true above 10x OR with the
-    stop-room warning, where create needs the agent's name typed as
-    `confirmation_text`; `confirmation_warnings` is the warnings that typed
-    name acknowledges (show them before asking for it), a part of
-    `warnings`. Only the server knows the stop-room warning, so this preview
+    stop-room warning, where create needs `confirmation_text` typed by the
+    user (above 10x the sentence "I understand a gap can liquidate me",
+    otherwise the agent's name; `ponk.perpetuals.confirmation_ask(preview)`
+    says which); `confirmation_warnings` is the warnings it acknowledges
+    (show them before asking), a part of `warnings`. `break_even`, `trail`
+    and `trail_fraction` are the stop management the agent would run;
+    `break_even_at_px` and `trail_starts_at_px` are where each step would
+    first move the stop, `None` for a step that is off. Only the server knows the stop-room warning, so this preview
     is the authority (`ponk.perpetuals.needs_confirmation(preview)`). `ok`
     false carries `sentence`, why the gates refused the ticket (a stop at or
     past the liquidation price is refused, naming a stop that would work).
-    `network` is `testnet`, or `mainnet` for practice (mainnet prices,
-    nothing sent). An older server sends neither list: each is empty."""
+    `network` is the network the agent would trade on (`mainnet`; practice
+    trades mainnet prices and sends nothing). An older server sends neither
+    list: each is empty."""
 
     _CAMEL: ClassVar[bool] = True
 
@@ -5525,6 +5532,11 @@ class PerpPreview(Model):
     needs_confirmation: Optional[bool] = None
     warnings: List[str] = field(default_factory=list)
     confirmation_warnings: List[str] = field(default_factory=list)
+    break_even: Optional[bool] = None
+    trail: Optional[bool] = None
+    trail_fraction: Optional[float] = None
+    break_even_at_px: Optional[float] = None
+    trail_starts_at_px: Optional[float] = None
 
     _NESTED: ClassVar[Mapping[str, Any]] = {"ticket": PerpTicket, "fees": PerpFeeRates}
 
@@ -5574,9 +5586,10 @@ class PerpAcknowledged(Model):
     """`perp_acknowledge(agent_id, confirmation_text=None)`.
 
     `needs_confirmation` true (with `ok` false): nothing changed; show the
-    user every line of `confirmation_warnings`, have them type `name`, and
-    call again with what they typed. `ok` true: nothing needed
-    acknowledging, or the typed name matched and `acknowledged_warnings`
+    user every line of `confirmation_warnings`, have them type what is asked
+    (with `high_leverage` the sentence "I understand a gap can liquidate
+    me", otherwise `name`), and call again with what they typed. `ok` true: nothing needed
+    acknowledging, or what was typed matched and `acknowledged_warnings`
     were recorded; the agent opens on its next check with the stop the user
     chose. `acknowledged` is the kinds acknowledged (`high_leverage`,
     `stop_room`). `sentence` says which, in words."""
@@ -5585,6 +5598,7 @@ class PerpAcknowledged(Model):
 
     ok: Optional[bool] = None
     needs_confirmation: Optional[bool] = None
+    high_leverage: Optional[bool] = None
     name: Optional[str] = None
     confirmation_warnings: List[str] = field(default_factory=list)
     acknowledged: List[str] = field(default_factory=list)
@@ -5699,10 +5713,11 @@ class PerpAgentConfig(Model):
     """The trade: market, side, leverage, capital, stop and take-profit
     percents (decimal strings) and practice. `warnings` is what the agent
     was warned about when it was created (empty for an older agent).
-    `acknowledged` is the warnings the typed name acknowledged, by kind
+    `acknowledged` is the warnings the typed text acknowledged, by kind
     (`high_leverage`, `stop_room`): at create only those that ticket raised,
     and any acknowledged later with `perp_acknowledge` (empty from an older
-    server)."""
+    server). `break_even`, `trail` and `trail_fraction` are the stop
+    management the agent runs (an older agent reads as the defaults)."""
 
     _CAMEL: ClassVar[bool] = True
 
@@ -5716,6 +5731,22 @@ class PerpAgentConfig(Model):
     practice: Optional[bool] = None
     warnings: List[str] = field(default_factory=list)
     acknowledged: List[str] = field(default_factory=list)
+    break_even: Optional[bool] = None
+    trail: Optional[bool] = None
+    trail_fraction: Optional[float] = None
+
+
+@dataclass
+class PerpSolFunding(Model):
+    """The limits in force for funding the agent from a Solana wallet, in
+    dollars. Present only where it is switched on, for a live mainnet agent.
+    The deposit itself is signed by the owner's Solana wallet in the app; a
+    key never reaches those routes."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    max_usd: Optional[int] = None
+    daily_max_usd: Optional[int] = None
 
 
 @dataclass
@@ -5764,6 +5795,12 @@ class PerpAgent(Model):
     agent that is holding is working. `realized` is `None` before anything
     was booked. `exit` is set while an exit runs. `exit_fee_bps` is the exit
     rate for the close and withdraw confirm, `None` in practice.
+    `sol_funding` is set when the agent can be funded from a Solana wallet.
+
+    Deleting is `delete_agent(id)`: refused (`PonkConflictError`) while the
+    agent's Hyperliquid account holds an open position or $0.01 or more, a
+    withdrawal is on its way, or the account cannot be read. A practice
+    agent, or one never authorized, always deletes.
     """
 
     _CAMEL: ClassVar[bool] = True
@@ -5777,8 +5814,10 @@ class PerpAgent(Model):
     decision: Optional[PerpDecision] = None
     realized: Optional[PerpRealized] = None
     exit: Optional[PerpExitState] = None
+    sol_funding: Optional[PerpSolFunding] = None
 
     _NESTED: ClassVar[Mapping[str, Any]] = {
+        "sol_funding": PerpSolFunding,
         "account": PerpAccount,
         "config": PerpAgentConfig,
         "decision": PerpDecision,
@@ -5924,14 +5963,88 @@ class PerpExitCard(Model):
 @dataclass
 class PerpExit(Model):
     """`exit_perp_agent(id)`: the exit requested. `destination` is the
-    withdrawal address proven in the agent's authorization."""
+    withdrawal address proven in the agent's authorization, or the owner's
+    Solana wallet when the authorization names a Solana payout
+    (`solana_payout`: `wallet` and `usdcAccount`, paid as USDC through
+    Circle)."""
 
     _CAMEL: ClassVar[bool] = True
 
     status: Optional[str] = None
     destination: Optional[str] = None
+    solana_payout: Optional[Dict[str, Any]] = None
     exit_fee_bps: Optional[int] = None
     sentence: Optional[str] = None
+
+
+@dataclass
+class PerpBookLevel(Model):
+    """One order book level: price, size in the coin, number of orders."""
+
+    px: Optional[float] = None
+    sz: Optional[float] = None
+    n: Optional[int] = None
+
+
+@dataclass
+class PerpOrderBook(Model):
+    """`perp_order_book(market)`: one market's book now, bids and asks best
+    first. `mid` and `spread` are `None` while a side is empty. `as_of` is
+    the venue's book time in milliseconds."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    market: Optional[str] = None
+    coin: Optional[str] = None
+    as_of: Optional[int] = None
+    bids: List[PerpBookLevel] = field(default_factory=list)
+    asks: List[PerpBookLevel] = field(default_factory=list)
+    mid: Optional[float] = None
+    spread: Optional[float] = None
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {"bids": (PerpBookLevel,), "asks": (PerpBookLevel,)}
+
+
+@dataclass
+class PerpResult(Model):
+    """One public trade by a live Perpetuals agent, from the fill that opened
+    it to the fill that closed it. `identity` is `name` and `slug` (anonymous
+    unless the owner shows a name; never an id). `realized_usd` is after
+    Hyperliquid's trading fees and funding and `roe_pct` is it over the
+    margin; while `status` is `open`, `exit_px`, `realized_usd` and
+    `roe_pct` are `None`, never 0."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    identity: Optional[Dict[str, Any]] = None
+    coin: Optional[str] = None
+    side: Optional[str] = None
+    leverage: Optional[int] = None
+    status: Optional[str] = None
+    opened_at: Optional[str] = None
+    closed_at: Optional[str] = None
+    entry_px: Optional[float] = None
+    exit_px: Optional[float] = None
+    realized_usd: Optional[float] = None
+    roe_pct: Optional[float] = None
+    margin_usd: Optional[float] = None
+
+
+@dataclass
+class PerpResults(Model):
+    """`perp_results()`: Ponk's live Perpetuals agents' real trades, newest
+    first, and `summary` (`closed`, `won`, `realizedUsd`, the last `None`
+    when nothing closed). Practice agents and agents hidden from the board
+    are never listed."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    as_of: Optional[int] = None
+    market: Optional[str] = None
+    rows: List[PerpResult] = field(default_factory=list)
+    summary: Optional[Dict[str, Any]] = None
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {"rows": (PerpResult,)}
 
 
 @dataclass

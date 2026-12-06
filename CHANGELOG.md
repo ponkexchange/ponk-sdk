@@ -3,6 +3,35 @@
 Both clients carry the same version from 0.4.0 on. Python lives in
 `python/ponk/_version.py`, Rust in `rust/Cargo.toml`.
 
+## 0.20.0
+
+Perpetuals parity with the live API, in both clients and the CLI.
+
+- **The sentence above 10x.** A trade above 10x is acknowledged with the
+  sentence "I understand a gap can liquidate me", typed by the user
+  (`HIGH_LEVERAGE_ACK_PHRASE`); at 10x or less a stop with little room before
+  liquidation is still acknowledged with the agent's name.
+  `perpetuals.confirmation_ask` says which, and the acknowledge answer
+  carries `high_leverage`. Every docstring, README and CLI hint says so.
+- **Break-even and the trailing stop.** `break_even`, `trail` and
+  `trail_fraction` (0.002 to 0.5) on create and preview (Rust
+  `PerpTrade::break_even`, `trail`, `trail_fraction`; CLI `--no-break-even`,
+  `--no-trail`, `--trail-fraction`). The preview answers them with
+  `break_even_at_px` and `trail_starts_at_px`; the agent's config carries
+  them.
+- **The order book and agents' real trades, no key.** `perp_order_book`
+  (`GET /public/perp/markets/{id}/book`, `sig_figs` 2 to 5) and
+  `perp_results` (`GET /public/perp/results`, `market`, `limit` 1 to 100);
+  CLI `ponk perpetuals book` and `ponk perpetuals results`.
+- **Funding from Solana and the Solana payout.** `perp_agent(id).sol_funding`
+  states the limits where it is switched on; an exit's `solana_payout` names
+  the Solana wallet a Solana-payout agent pays. The deposit itself is signed
+  in the app.
+- **Delete.** `delete_agent` documents the Perpetuals rule: refused while the
+  agent's Hyperliquid account holds a position or $0.01 or more, a withdrawal
+  is on its way, or the account cannot be read; a practice agent always
+  deletes.
+
 ## 0.19.0
 
 Elysium: LP agents on Kinetiq's L2 that settles to HyperEVM (chain id 99901, gas and funding in HYPE), on Uniswap v2, v3 and v4.

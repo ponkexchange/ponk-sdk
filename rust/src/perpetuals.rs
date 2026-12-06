@@ -12,8 +12,10 @@
 //! acknowledge them: leverage above 10x, and the stop-room warning (a stop
 //! inside the liquidation price, but with liquidation closer than twice the
 //! stop's distance, where a fast move can pass liquidation before the stop
-//! fills). One acknowledgement covers both: the agent's name, typed by the
-//! user after reading the warnings, goes in [`PerpTrade::confirmation_text`].
+//! fills). The user types the acknowledgement after reading the warnings,
+//! and it goes in [`PerpTrade::confirmation_text`]: above 10x the sentence
+//! [`HIGH_LEVERAGE_ACK_PHRASE`], which covers every warning of that trade; at
+//! 10x or less, the agent's name ([`confirmation_ask`] says which).
 //! A stop at or past the liquidation price (with the safety margin
 //! Liquidation Guard keeps) is still refused, with a sentence naming a stop
 //! that would work. The user's stop is never loosened and Liquidation Guard
@@ -21,12 +23,14 @@
 //! break-even and then trails it, only ever toward profit. Liquidation Guard
 //! places a stop of its own only when the user's would fire
 //! at or past the real liquidation price (or none rests), and moves only its
-//! own.
+//! own. Break-even (at +1R) and the trailing stop (from +2R,
+//! [`DEFAULT_TRAIL_FRACTION`] behind the best price) are on unless
+//! [`PerpTrade::break_even`] or [`PerpTrade::trail`] switches them off.
 //!
 //! Only the server knows the stop-room warning, because it reads the live
 //! price, so the preview is the authority: [`needs_confirmation`] given a
 //! [`crate::PerpPreview`] reads its own `needs_confirmation`, and its
-//! `confirmation_warnings` is what the typed name acknowledges. Given a
+//! `confirmation_warnings` is what the typed text acknowledges. Given a
 //! leverage it answers the leverage half only.
 //!
 //! ```
@@ -36,7 +40,9 @@
 //! let trade = PerpTrade::new("BTC", "long", 3, "500", "3").take_profit_pct("10");
 //! assert!(trade.check().is_ok());
 //! assert!(!perpetuals::needs_confirmation(3));
-//! let high = PerpTrade::new("BTC", "long", 20, "500", "3").name("BTC 20x").confirmation_text("BTC 20x");
+//! let high = PerpTrade::new("BTC", "long", 20, "500", "3")
+//!     .confirmation_text(perpetuals::HIGH_LEVERAGE_ACK_PHRASE)
+//!     .trail_fraction(0.05);
 //! assert!(high.check().is_ok());
 //! assert!(perpetuals::needs_confirmation(20));
 //!
@@ -62,14 +68,47 @@ use crate::Error;
 pub const VENUE: &str = "hyperliquid";
 
 /// Above this leverage the server asks for the high leverage warning to be
-/// acknowledged with the agent's typed name. It is not a cap: an agent can run
-/// up to its market's own maximum on Hyperliquid.
+/// acknowledged with [`HIGH_LEVERAGE_ACK_PHRASE`], typed by the user. It is
+/// not a cap: an agent can run up to its market's own maximum on Hyperliquid.
 pub const HIGH_LEVERAGE_ABOVE: u32 = 10;
 
 /// The high leverage warning, word for word as the server and the app state it
-/// on the confirm step above 10x. Show it before asking for the name.
+/// on the confirm step above 10x. Show it before asking for the sentence.
 pub const HIGH_LEVERAGE_WARNING: &str =
     "Above 10x a sudden 4% price jump can pass the liquidation price before any stop fills.";
+
+/// What the user types to acknowledge a trade above 10x (a 20x position is
+/// liquidated about 3.75% away, so one 4% gap passes the stop and liquidation
+/// together). The server compares it ignoring case, the spacing between words
+/// and a closing full stop; the agent's name no longer acknowledges it.
+pub const HIGH_LEVERAGE_ACK_PHRASE: &str = "I understand a gap can liquidate me";
+
+/// How far the trailing stop sits behind the best price when not set: 3%.
+pub const DEFAULT_TRAIL_FRACTION: f64 = 0.03;
+
+/// The trail distance the server takes, as a fraction: 0.2% to 50%.
+pub const TRAIL_FRACTION_MIN: f64 = 0.002;
+/// See [`TRAIL_FRACTION_MIN`].
+pub const TRAIL_FRACTION_MAX: f64 = 0.5;
+
+/// The order book groupings Hyperliquid serves (`sig_figs`); `None` is full
+/// precision.
+pub const BOOK_SIG_FIGS: [u32; 4] = [2, 3, 4, 5];
+
+/// At most this many public trades per
+/// [`Client::perp_results`](crate::Client::perp_results) read.
+pub const MAX_RESULTS: u32 = 100;
+
+/// What the user types to go ahead with a trade that needs it:
+/// [`HIGH_LEVERAGE_ACK_PHRASE`] when it is above 10x, otherwise the agent's
+/// `name`. The user types it; a client never fills it in.
+pub fn confirmation_ask(high_leverage: bool, name: &str) -> String {
+    if high_leverage {
+        HIGH_LEVERAGE_ACK_PHRASE.to_string()
+    } else {
+        name.to_string()
+    }
+}
 
 /// Hyperliquid's smallest order, in USDC: the least an agent trades with.
 pub const MIN_CAPITAL_USD: u32 = 10;
@@ -177,10 +216,12 @@ impl NeedsConfirmation for &crate::PerpTicket {
 /// `"2.5"`); the server reads them as decimals. `stop_loss_pct` is percent
 /// from the entry (3 for 3%) and is required: no position runs without a
 /// stop. `name` defaults to the coin on the server. `practice` runs on live
-/// mainnet prices with a practice balance and sends nothing. Above 10x, or
-/// with the stop-room warning, `confirmation_text` is the agent's name as the
-/// user typed it after the warnings. The coin is sent exactly as given
-/// (`kPEPE` stays `kPEPE`).
+/// mainnet prices with a practice balance and sends nothing. Above 10x
+/// `confirmation_text` is [`HIGH_LEVERAGE_ACK_PHRASE`], and at 10x or less
+/// with the stop-room warning the agent's name, as the user typed it after
+/// the warnings. `break_even`, `trail` and `trail_fraction` are left out
+/// unless set, so the server runs its defaults (both on, the trail 3%). The
+/// coin is sent exactly as given (`kPEPE` stays `kPEPE`).
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PerpTrade {
@@ -196,6 +237,12 @@ pub struct PerpTrade {
     pub practice: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirmation_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub break_even: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trail: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trail_fraction: Option<f64>,
 }
 
 impl PerpTrade {
@@ -217,7 +264,31 @@ impl PerpTrade {
             name: None,
             practice: false,
             confirmation_text: None,
+            break_even: None,
+            trail: None,
+            trail_fraction: None,
         }
+    }
+
+    /// Move the stop to break-even once the trade has gained its stop
+    /// distance (1R). Left unset, it is on.
+    pub fn break_even(mut self, on: bool) -> Self {
+        self.break_even = Some(on);
+        self
+    }
+
+    /// Trail the stop behind the best price once the trade has gained 2R.
+    /// Left unset, it is on.
+    pub fn trail(mut self, on: bool) -> Self {
+        self.trail = Some(on);
+        self
+    }
+
+    /// How far the trail sits behind the best price, a fraction (0.03 is
+    /// 3%), 0.002 to 0.5. Checked by [`PerpTrade::check`].
+    pub fn trail_fraction(mut self, fraction: f64) -> Self {
+        self.trail_fraction = Some(fraction);
+        self
     }
 
     /// A take-profit, percent from the entry.
@@ -239,12 +310,14 @@ impl PerpTrade {
     }
 
     /// Above 10x, or with the stop-room warning (the preview's
-    /// `needs_confirmation`): the agent's name as the user typed it after the
-    /// preview's `confirmation_warnings`. One name acknowledges every such
-    /// warning. Without it the server answers 422 with the warnings and "To
-    /// go ahead, type the agent's name (NAME) to confirm." The name compares
-    /// exactly after trimming, except its market ticker, which compares in
-    /// any case (`btc` matches `BTC`).
+    /// `needs_confirmation`): what the user typed after the preview's
+    /// `confirmation_warnings`. Above 10x that is
+    /// [`HIGH_LEVERAGE_ACK_PHRASE`] (compared ignoring case, the spacing
+    /// between words and a closing full stop), which acknowledges every
+    /// warning of the trade; at 10x or less it is the agent's name, compared
+    /// exactly after trimming except its market ticker, which compares in any
+    /// case (`btc` matches `BTC`). Without it the server answers 422 with the
+    /// warnings and creates nothing.
     pub fn confirmation_text(mut self, typed: impl Into<String>) -> Self {
         self.confirmation_text = Some(typed.into());
         self
@@ -257,6 +330,11 @@ impl PerpTrade {
         check_leverage(self.leverage)?;
         if !DIRECTIONS.contains(&self.direction.as_str()) {
             return Err(Error::InvalidArgument("Say long or short.".into()));
+        }
+        if let Some(f) = self.trail_fraction {
+            if !(TRAIL_FRACTION_MIN..=TRAIL_FRACTION_MAX).contains(&f) {
+                return Err(Error::InvalidArgument("The trail must sit between 0.2% and 50% behind the best price.".into()));
+            }
         }
         Ok(())
     }

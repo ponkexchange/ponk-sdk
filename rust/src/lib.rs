@@ -165,6 +165,10 @@ pub use models::{
     PerpStopAnswer, PerpTicket, PerpWallet, PerpWalletPnl, PerpWithdrawal,
 };
 pub use models::{
+    PerpBookLevel, PerpOrderBook, PerpResult, PerpResultIdentity, PerpResults, PerpResultsSummary,
+    PerpSolFunding, PerpSolanaPayout,
+};
+pub use models::{
     Absence, AgentPositions, FarmRewardMint, Observed, PositionDetail, PositionEnvelope,
     PositionSummary, Registry, RegistryChain, RegistryVenue, RewardLine, TokenLabel, ViewerCounts,
     WalletHistory, WalletHistoryPoint,

@@ -58,7 +58,7 @@ from .evm import (
     wei_to_native,
 )
 from . import perpetuals
-from .perpetuals import HIGH_LEVERAGE_WARNING
+from .perpetuals import HIGH_LEVERAGE_ACK_PHRASE, HIGH_LEVERAGE_WARNING
 from .models import (  # 0.18.0, Perpetuals
     PerpAccount,
     PerpAgent,
@@ -76,6 +76,11 @@ from .models import (  # 0.18.0, Perpetuals
     PerpExit,
     PerpExitCard,
     PerpExitState,
+    PerpBookLevel,
+    PerpOrderBook,
+    PerpResult,
+    PerpResults,
+    PerpSolFunding,
     PerpFeeLeg,
     PerpFeeRates,
     PerpFill,
@@ -392,6 +397,7 @@ __all__ = [
     "FARM_REWARD_FEE_BPS",
     "FARM_REWARD_FEE_HOLDER_BPS",
     "HIGH_LEVERAGE_WARNING",
+    "HIGH_LEVERAGE_ACK_PHRASE",
     "perpetuals",
     "PerpAccount",
     "PerpAgent",
@@ -408,6 +414,11 @@ __all__ = [
     "PerpDecision",
     "PerpExit",
     "PerpExitCard",
+    "PerpBookLevel",
+    "PerpOrderBook",
+    "PerpResult",
+    "PerpResults",
+    "PerpSolFunding",
     "PerpExitState",
     "PerpFeeLeg",
     "PerpFeeRates",

@@ -5581,10 +5581,14 @@ pub struct PerpFeeRates {
 /// `ticket`, `fees` and `warnings`, what the confirm step warns about, never a
 /// refusal (a crowded side, a thin market, unknown funding or volume, above
 /// 10x, a stop with little room before liquidation). `needs_confirmation` is
-/// true above 10x OR with the stop-room warning, where create needs the
-/// agent's name typed as [`crate::perpetuals::PerpTrade::confirmation_text`];
-/// `confirmation_warnings` is the warnings that typed name acknowledges, a
-/// part of `warnings`. Only the server knows the stop-room warning, so this
+/// true above 10x OR with the stop-room warning, where create needs
+/// [`crate::perpetuals::PerpTrade::confirmation_text`] typed by the user
+/// (above 10x the gap sentence, otherwise the agent's name);
+/// `confirmation_warnings` is the warnings it acknowledges, a part of
+/// `warnings`. `break_even`, `trail` and `trail_fraction` are the stop
+/// management the agent would run; `break_even_at_px` and
+/// `trail_starts_at_px` are where each step would first move the stop,
+/// `None` for a step that is off. Only the server knows the stop-room warning, so this
 /// preview is the authority ([`crate::perpetuals::needs_confirmation`] takes
 /// it). `ok` false carries `sentence` (a stop at or past the liquidation
 /// price is refused, naming a stop that would work). An older server sends
@@ -5602,6 +5606,11 @@ pub struct PerpPreview {
     pub needs_confirmation: Option<bool>,
     pub warnings: Vec<String>,
     pub confirmation_warnings: Vec<String>,
+    pub break_even: Option<bool>,
+    pub trail: Option<bool>,
+    pub trail_fraction: Option<f64>,
+    pub break_even_at_px: Option<f64>,
+    pub trail_starts_at_px: Option<f64>,
 }
 
 /// The new agent and its ticket; or, from
@@ -5642,9 +5651,10 @@ impl PerpCreated {
 
 /// [`Client::perp_acknowledge`](crate::Client::perp_acknowledge).
 /// `needs_confirmation` true (`ok` false): nothing changed; show the user
-/// every line of `confirmation_warnings`, have them type `name`, and call
-/// again with what they typed. `ok` true: nothing needed acknowledging, or
-/// the typed name matched and `acknowledged_warnings` were recorded; the
+/// every line of `confirmation_warnings`, have them type what is asked (with
+/// `high_leverage` the gap sentence, otherwise `name`), and call again with
+/// what they typed. `ok` true: nothing needed acknowledging, or what was
+/// typed matched and `acknowledged_warnings` were recorded; the
 /// agent opens on its next check with the stop the user chose.
 /// `acknowledged` is the kinds acknowledged (`high_leverage`, `stop_room`).
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -5652,6 +5662,7 @@ impl PerpCreated {
 pub struct PerpAcknowledged {
     pub ok: Option<bool>,
     pub needs_confirmation: Option<bool>,
+    pub high_leverage: Option<bool>,
     pub name: Option<String>,
     pub confirmation_warnings: Vec<String>,
     pub acknowledged: Vec<String>,
@@ -5784,6 +5795,21 @@ pub struct PerpAgentConfig {
     /// [`Client::perp_acknowledge`](crate::Client::perp_acknowledge). Empty
     /// from an older server.
     pub acknowledged: Vec<String>,
+    /// Break-even and the trail as the agent runs them; an older agent reads
+    /// as the defaults.
+    pub break_even: Option<bool>,
+    pub trail: Option<bool>,
+    pub trail_fraction: Option<f64>,
+}
+
+/// The limits in force for funding the agent from a Solana wallet, in
+/// dollars. Present only where it is switched on, for a live mainnet agent;
+/// the deposit is signed by the owner's Solana wallet in the app.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PerpSolFunding {
+    pub max_usd: Option<i64>,
+    pub daily_max_usd: Option<i64>,
 }
 
 /// One decision: its reason `codes` and `sentences`, and `sent`, the
@@ -5819,7 +5845,12 @@ pub struct PerpExitState {
 }
 
 /// The agent as it stands. `agent_account` is its own Hyperliquid address,
-/// `None` until it is authorized.
+/// `None` until it is authorized. `sol_funding` is set when it can be funded
+/// from a Solana wallet. Deleting is
+/// [`Client::delete_agent`](crate::Client::delete_agent): refused (409) while
+/// its Hyperliquid account holds a position or $0.01 or more, a withdrawal is
+/// on its way, or the account cannot be read; a practice agent, or one never
+/// authorized, always deletes.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PerpAgent {
@@ -5832,6 +5863,7 @@ pub struct PerpAgent {
     pub decision: Option<PerpDecision>,
     pub realized: Option<PerpRealized>,
     pub exit: Option<PerpExitState>,
+    pub sol_funding: Option<PerpSolFunding>,
 }
 
 /// One order the agent sent, with its `purpose` and `status`.
@@ -5952,14 +5984,98 @@ pub struct PerpExitCard {
 }
 
 /// The exit requested. `destination` is the withdrawal address proven in
-/// the agent's authorization.
+/// the agent's authorization, or the owner's Solana wallet when the
+/// authorization names a Solana payout (`solana_payout`, paid as USDC through
+/// Circle).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PerpExit {
     pub status: Option<String>,
     pub destination: Option<String>,
+    pub solana_payout: Option<PerpSolanaPayout>,
     pub exit_fee_bps: Option<i64>,
     pub sentence: Option<String>,
+}
+
+/// The owner's Solana wallet and its USDC account an exit pays.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PerpSolanaPayout {
+    pub wallet: Option<String>,
+    pub usdc_account: Option<String>,
+}
+
+/// One order book level: price, size in the coin, number of orders.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct PerpBookLevel {
+    pub px: Option<f64>,
+    pub sz: Option<f64>,
+    pub n: Option<i64>,
+}
+
+/// One market's order book now, bids and asks best first. `mid` and
+/// `spread` are `None` while a side is empty; `as_of` is the venue's book
+/// time in milliseconds.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PerpOrderBook {
+    pub market: Option<String>,
+    pub coin: Option<String>,
+    pub as_of: Option<i64>,
+    pub bids: Vec<PerpBookLevel>,
+    pub asks: Vec<PerpBookLevel>,
+    pub mid: Option<f64>,
+    pub spread: Option<f64>,
+}
+
+/// A public trade's identity: the board's name (anonymous unless the owner
+/// shows one) and the profile key it links. Never an id.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct PerpResultIdentity {
+    pub name: Option<String>,
+    pub slug: Option<String>,
+}
+
+/// One public trade by a live Perpetuals agent. While `status` is `open`,
+/// `exit_px`, `realized_usd` and `roe_pct` are `None`, never 0.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PerpResult {
+    pub identity: Option<PerpResultIdentity>,
+    pub coin: Option<String>,
+    pub side: Option<String>,
+    pub leverage: Option<i64>,
+    pub status: Option<String>,
+    pub opened_at: Option<String>,
+    pub closed_at: Option<String>,
+    pub entry_px: Option<f64>,
+    pub exit_px: Option<f64>,
+    pub realized_usd: Option<f64>,
+    pub roe_pct: Option<f64>,
+    pub margin_usd: Option<f64>,
+}
+
+/// Closed trades, how many made money, and what they made together (`None`
+/// when nothing closed).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PerpResultsSummary {
+    pub closed: Option<i64>,
+    pub won: Option<i64>,
+    pub realized_usd: Option<f64>,
+}
+
+/// Ponk's live Perpetuals agents' real trades, newest first. Practice agents
+/// and agents hidden from the board are never listed.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PerpResults {
+    pub as_of: Option<i64>,
+    pub market: Option<String>,
+    pub rows: Vec<PerpResult>,
+    pub summary: Option<PerpResultsSummary>,
 }
 
 /// One leg of a Perpetuals plan. `needs_confirmation` is true above 10x OR

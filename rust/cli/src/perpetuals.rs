@@ -34,6 +34,26 @@ pub enum PerpCmd {
     Ledger { id: String },
     /// The closing card of an agent that has closed.
     Card { id: String },
+    /// One market's order book now, best first. No key needed.
+    Book {
+        /// The market's coin (BTC) or id (perp:hyperliquid:BTC).
+        market: String,
+        /// Group prices to 2 to 5 significant figures; left out, full precision.
+        #[arg(long = "sig-figs")]
+        sig_figs: Option<u32>,
+        /// Levels to print on each side.
+        #[arg(long, default_value_t = 10)]
+        levels: usize,
+    },
+    /// Ponk's live Perpetuals agents' real trades, newest first. No key needed.
+    Results {
+        /// One market only (BTC or perp:hyperliquid:BTC).
+        #[arg(long)]
+        market: Option<String>,
+        /// 1 to 100.
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
     /// Check a typed trade on live prices without creating anything.
     Preview(TradeArgs),
     /// Create a typed trade as an agent. Nothing is signed or funded here.
@@ -46,10 +66,11 @@ pub enum PerpCmd {
         /// --confirm-name.
         #[arg(long)]
         confirm: bool,
-        /// An open the server asks to acknowledge (above 10x, or at any
-        /// leverage a stop with little room before liquidation): the agent's
-        /// name (its market, like BTC), typed after reading the warnings.
-        #[arg(long = "confirm-name", value_name = "NAME")]
+        /// An open the server asks to acknowledge, typed by the user after
+        /// reading the warnings: above 10x the sentence "I understand a gap
+        /// can liquidate me"; at 10x or less (a stop with little room before
+        /// liquidation) the agent's name (its market, like BTC).
+        #[arg(long = "confirm-name", visible_alias = "confirm-text", value_name = "TEXT")]
         confirm_name: Option<String>,
     },
     /// Close the position; the funds stay on the agent's account.
@@ -65,8 +86,10 @@ pub enum PerpCmd {
     /// --confirm-name it prints the warnings and changes nothing.
     Acknowledge {
         id: String,
-        /// The agent's name, typed by the user after reading the warnings.
-        #[arg(long = "confirm-name", value_name = "NAME")]
+        /// What the answer asks for, typed by the user after reading the
+        /// warnings: the gap sentence when it says high leverage, else the
+        /// agent's name.
+        #[arg(long = "confirm-name", visible_alias = "confirm-text", value_name = "TEXT")]
         confirm_name: Option<String>,
     },
     /// Close, settle and withdraw to the address proven in the authorization.
@@ -87,9 +110,9 @@ pub enum PerpCmd {
     /// agent is authorized and funded.
     StartPlan {
         id: String,
-        /// A leg's agent name typed after its warnings, as INDEX=NAME (e.g.
-        /// 0="BTC Long 20x"). Once per leg the plan says to type the name for
-        /// (above 10x, or a stop with little room before liquidation).
+        /// What the user typed for a leg after its warnings, as INDEX=TEXT:
+        /// above 10x the sentence (0="I understand a gap can liquidate me"),
+        /// else the leg's agent name. Once per leg the plan says needs it.
         #[arg(long = "confirm-name", value_name = "INDEX=NAME")]
         confirm_names: Vec<String>,
     },
@@ -110,8 +133,9 @@ pub struct TradeArgs {
     #[arg(long)]
     side: String,
     /// Isolated leverage, 1 up to the market's own maximum. Above 10x the
-    /// high leverage warning is acknowledged with --confirm-name.
-    /// The stop-room warning is acknowledged the same way at any leverage.
+    /// high leverage warning is acknowledged with --confirm-name and the
+    /// sentence "I understand a gap can liquidate me". At 10x or less the
+    /// stop-room warning is acknowledged with the agent's name.
     #[arg(long)]
     leverage: u32,
     /// USDC the agent trades with, at least 10.
@@ -128,11 +152,21 @@ pub struct TradeArgs {
     /// Live mainnet prices, a practice balance, nothing sent.
     #[arg(long)]
     practice: bool,
-    /// The agent's name (--name, or the coin), typed after the warnings
-    /// preview says need it (above 10x, or a stop with little room before
-    /// liquidation), to acknowledge them. One name covers every warning.
-    #[arg(long = "confirm-name", value_name = "NAME")]
+    /// Typed after the warnings preview says need it: above 10x the
+    /// sentence "I understand a gap can liquidate me", which covers every
+    /// warning; at 10x or less the agent's name (--name, or the coin).
+    #[arg(long = "confirm-name", visible_alias = "confirm-text", value_name = "TEXT")]
     confirm_name: Option<String>,
+    /// Do not move the stop to break-even at +1R (on by default).
+    #[arg(long = "no-break-even")]
+    no_break_even: bool,
+    /// Do not trail the stop from +2R (on by default).
+    #[arg(long = "no-trail")]
+    no_trail: bool,
+    /// How far the trail sits behind the best price, a fraction: 0.03 is 3%
+    /// (the default), 0.002 to 0.5.
+    #[arg(long = "trail-fraction")]
+    trail_fraction: Option<f64>,
 }
 
 impl TradeArgs {
@@ -146,6 +180,15 @@ impl TradeArgs {
         }
         if let Some(c) = &self.confirm_name {
             t = t.confirmation_text(c);
+        }
+        if self.no_break_even {
+            t = t.break_even(false);
+        }
+        if self.no_trail {
+            t = t.trail(false);
+        }
+        if let Some(f) = self.trail_fraction {
+            t = t.trail_fraction(f);
         }
         // The shape only; every gate, the market's maximum leverage included,
         // is the server's.
@@ -162,6 +205,8 @@ pub async fn run(cli: &Cli, cmd: &PerpCmd) -> Result<()> {
         PerpCmd::Decisions { id } => decisions(cli, id).await,
         PerpCmd::Ledger { id } => raw(cli, &agent_path(id, "/ledger")).await,
         PerpCmd::Card { id } => card(cli, id).await,
+        PerpCmd::Book { market, sig_figs, levels } => book(cli, market, *sig_figs, *levels).await,
+        PerpCmd::Results { market, limit } => results(cli, market.as_deref(), *limit).await,
         PerpCmd::Preview(args) => preview(cli, args).await,
         PerpCmd::Create(args) => create(cli, args).await,
         PerpCmd::Say { text, confirm, confirm_name } => say(cli, text, *confirm, confirm_name.as_deref()).await,
@@ -313,8 +358,14 @@ async fn agent(cli: &Cli, id: &str) -> Result<()> {
             line("warned", w.clone());
         }
     }
+    if let Some(c) = &a.config {
+        line("stop moves", manager_line(c.break_even, c.trail, c.trail_fraction));
+    }
     line("status", dash(a.status.as_deref()));
     line("account", dash(a.agent_account.as_deref()));
+    if let Some(f) = &a.sol_funding {
+        line("from Solana", format!("up to {} a deposit, {} a day, on its page", usd(f.max_usd.map(|v| v as f64)), usd(f.daily_max_usd.map(|v| v as f64))));
+    }
     match &a.account {
         Some(acct) if acct.unavailable.is_some() => line("balances", dash(acct.unavailable.as_deref())),
         Some(acct) => {
@@ -428,10 +479,10 @@ fn confirm_hint(t: &PerpTrade) -> Option<String> {
         return None;
     }
     Some(format!(
-        "{} To go ahead at {}x, type the agent's name: --confirm-name \"{}\"",
+        "{} To go ahead at {}x, type: --confirm-name \"{}\"",
         ponk::perpetuals::HIGH_LEVERAGE_WARNING,
         t.leverage,
-        default_name(t)
+        ponk::perpetuals::HIGH_LEVERAGE_ACK_PHRASE
     ))
 }
 
@@ -441,12 +492,37 @@ fn preview_confirm_hint(p: &ponk::PerpPreview, t: &PerpTrade) -> Option<String> 
         return None;
     }
     let name = p.name.clone().unwrap_or_else(|| default_name(t));
+    let high = p.ticket.as_ref().and_then(|k| k.high_leverage).unwrap_or_else(|| ponk::perpetuals::needs_confirmation(t.leverage));
     let mut out: Vec<String> = p.confirmation_warnings.iter().map(|w| format!("To acknowledge: {w}")).collect();
-    if out.is_empty() && ponk::perpetuals::needs_confirmation(t.leverage) {
+    if out.is_empty() && high {
         out.push(format!("To acknowledge: {}", ponk::perpetuals::HIGH_LEVERAGE_WARNING));
     }
-    out.push(format!("To go ahead, type the agent's name: --confirm-name \"{name}\""));
+    out.push(format!("{}: --confirm-name \"{}\"", ask_words(high), ponk::perpetuals::confirmation_ask(high, &name)));
     Some(out.join("\n"))
+}
+
+/// How the ask is said: the sentence above 10x, else the name.
+fn ask_words(high: bool) -> &'static str {
+    if high {
+        "To go ahead, type the sentence"
+    } else {
+        "To go ahead, type the agent's name"
+    }
+}
+
+/// Break-even and the trail as one line; a dash for an unknown setting.
+fn manager_line(break_even: Option<bool>, trail: Option<bool>, fraction: Option<f64>) -> String {
+    let be = match break_even {
+        Some(false) => "break-even off".to_string(),
+        Some(true) => "break-even at +1R".to_string(),
+        None => format!("break-even {DASH}"),
+    };
+    let tr = match trail {
+        Some(false) => "trail off".to_string(),
+        Some(true) => format!("trail {} behind the best price from +2R", pct(fraction.map(|f| f * 100.0), 1)),
+        None => format!("trail {DASH}"),
+    };
+    format!("{be}, {tr}")
 }
 
 /// What a typed name acknowledges on create: the preview's confirmation
@@ -462,8 +538,8 @@ fn acknowledging_lines(p: &ponk::PerpPreview) -> Vec<String> {
 /// A refusal that asks for the typed name, with the flag that gives it.
 fn with_flag_hint(e: ponk::Error) -> anyhow::Error {
     let msg = e.to_string();
-    if msg.contains("type the agent's name") || msg.contains("confirmationText") {
-        anyhow::anyhow!("{msg}\nWith the CLI, run it again with --confirm-name and the agent's name as the user typed it.")
+    if msg.contains("type the agent's name") || msg.contains("confirmationText") || msg.contains(ponk::perpetuals::HIGH_LEVERAGE_ACK_PHRASE) {
+        anyhow::anyhow!("{msg}\nWith the CLI, run it again with --confirm-name and what the user typed: above 10x the sentence, else the agent's name.")
     } else {
         e.into()
     }
@@ -495,6 +571,7 @@ async fn preview(cli: &Cli, args: &TradeArgs) -> Result<()> {
     if let Some(ticket) = &p.ticket {
         print_ticket(ticket);
     }
+    println!("stop moves    {}", manager_line(p.break_even, p.trail, p.trail_fraction));
     print_fees(p.fees.as_ref());
     println!("\nNothing was created. Create it with ponk perpetuals create and the same flags.");
     if let Some(hint) = preview_confirm_hint(&p, &t) {
@@ -595,13 +672,15 @@ async fn stop(cli: &Cli, id: &str, pct: &str) -> Result<()> {
 fn acknowledge_lines(a: &ponk::PerpAcknowledged, id: &str, typed: bool) -> Vec<String> {
     if a.needs_confirmation == Some(true) {
         let mut out = Vec::new();
+        let high = a.high_leverage == Some(true);
         if typed {
-            out.push("That is not the agent's name. Nothing changed.".to_string());
+            out.push(if high { "That is not the sentence. Nothing changed." } else { "That is not the agent's name. Nothing changed." }.to_string());
         }
         out.extend(a.confirmation_warnings.iter().map(|w| format!("To acknowledge: {w}")));
         out.push(format!(
-            "To go ahead, type the agent's name: ponk perpetuals acknowledge {id} --confirm-name \"{}\"",
-            dash(a.name.as_deref())
+            "{}: ponk perpetuals acknowledge {id} --confirm-name \"{}\"",
+            ask_words(high),
+            ponk::perpetuals::confirmation_ask(high, dash(a.name.as_deref()).as_ref())
         ));
         return out;
     }
@@ -646,6 +725,84 @@ async fn exit(cli: &Cli, id: &str, confirm: bool) -> Result<()> {
     println!("{}", dash(e.sentence.as_deref()));
     println!("status        {}", dash(e.status.as_deref()));
     println!("to            {}", dash(e.destination.as_deref()));
+    if let Some(p) = &e.solana_payout {
+        println!("as USDC to    {} (USDC account {}), through Circle", dash(p.wallet.as_deref()), dash(p.usdc_account.as_deref()));
+    }
+    Ok(())
+}
+
+async fn book(cli: &Cli, market: &str, sig_figs: Option<u32>, levels: usize) -> Result<()> {
+    let client = client(cli, false)?;
+    if cli.json {
+        let mut path = format!("/public/perp/markets/{}/book", crate::urlencode(market));
+        if let Some(n) = sig_figs {
+            path.push_str(&format!("?sigFigs={n}"));
+        }
+        return print_json(&client.get_json(&path).await?);
+    }
+    let b = client.perp_order_book(market, sig_figs).await?;
+    let side = |levels_in: &[ponk::PerpBookLevel]| -> Vec<Vec<String>> {
+        levels_in.iter().take(levels).map(|l| vec![num(l.px, 4), num(l.sz, 4), opt(l.n)]).collect()
+    };
+    println!("{}  mid {}  spread {}", dash(b.market.as_deref()), num(b.mid, 4), num(b.spread, 4));
+    println!("ASKS, lowest first");
+    println!("{}", render(&["PRICE", "SIZE", "ORDERS"], &[Align::Right, Align::Right, Align::Right], &side(&b.asks)));
+    println!("BIDS, highest first");
+    println!("{}", render(&["PRICE", "SIZE", "ORDERS"], &[Align::Right, Align::Right, Align::Right], &side(&b.bids)));
+    Ok(())
+}
+
+/// A public trade's result: `open` while it is open, never a zero.
+fn result_text(r: &ponk::PerpResult) -> String {
+    if r.status.as_deref() != Some("closed") {
+        return "open".into();
+    }
+    match (r.realized_usd, r.roe_pct) {
+        (Some(u), Some(roe)) => format!("{} ({})", usd(Some(u)), pct(Some(roe), 1)),
+        (Some(u), None) => usd(Some(u)),
+        _ => DASH.into(),
+    }
+}
+
+async fn results(cli: &Cli, market: Option<&str>, limit: u32) -> Result<()> {
+    let client = client(cli, false)?;
+    if cli.json {
+        let mut q = vec![format!("limit={limit}")];
+        if let Some(m) = market {
+            q.push(format!("market={}", crate::urlencode(m)));
+        }
+        return print_json(&client.get_json(&format!("/public/perp/results?{}", q.join("&"))).await?);
+    }
+    let r = client.perp_results(market, Some(limit)).await?;
+    if r.rows.is_empty() {
+        println!("No public Perpetuals trades yet.");
+        return Ok(());
+    }
+    let rows: Vec<Vec<String>> = r
+        .rows
+        .iter()
+        .map(|t| {
+            vec![
+                t.identity.as_ref().and_then(|i| i.name.clone()).unwrap_or_else(|| "anonymous".into()),
+                dash(t.coin.as_deref()),
+                format!("{} {}", dash(t.side.as_deref()), t.leverage.map(|l| format!("{l}x")).unwrap_or_else(|| DASH.into())),
+                num(t.entry_px, 4),
+                num(t.exit_px, 4),
+                result_text(t),
+            ]
+        })
+        .collect();
+    println!(
+        "{}",
+        render(
+            &["AGENT", "COIN", "SIDE", "ENTRY", "EXIT", "RESULT"],
+            &[Align::Left, Align::Left, Align::Left, Align::Right, Align::Right, Align::Right],
+            &rows,
+        )
+    );
+    if let Some(s) = &r.summary {
+        println!("closed {}, made money {}, together {}", opt(s.closed), opt(s.won), usd(s.realized_usd));
+    }
     Ok(())
 }
 
@@ -676,6 +833,7 @@ fn print_plan(p: &ponk::PerpFleetPlan) {
                 pct(l.stop_pct, 1),
                 match (&l.refusal, l.needs_confirmation) {
                     (Some(r), _) => r.clone(),
+                    (None, Some(true)) if l.high_leverage == Some(true) => "ready, type the sentence".into(),
                     (None, Some(true)) => "ready, type the name".into(),
                     (None, _) => "ready".into(),
                 },
@@ -825,7 +983,7 @@ mod tests {
         let t = PerpTrade::new("kPEPE", "long", 20, "50", "2");
         assert_eq!(default_name(&t), "kPEPE");
         let hint = confirm_hint(&t).unwrap();
-        assert!(hint.ends_with("--confirm-name \"kPEPE\""), "{hint}");
+        assert!(hint.ends_with("--confirm-name \"I understand a gap can liquidate me\""), "{hint}");
         assert!(confirm_hint(&PerpTrade::new("BTC", "long", 10, "50", "2")).is_none());
         assert!(confirm_hint(&PerpTrade::new("BTC", "long", 20, "50", "2").confirmation_text("BTC")).is_none());
     }
@@ -873,5 +1031,35 @@ mod tests {
         assert!(with_flag_hint(e).to_string().contains("--confirm-name"));
         let e = ponk::Error::InvalidArgument("Say long or short.".into());
         assert_eq!(with_flag_hint(e).to_string(), "Say long or short.");
+    }
+
+    #[test]
+    fn above_10x_the_preview_and_acknowledge_ask_for_the_sentence() {
+        let t = PerpTrade::new("BTC", "long", 20, "200", "1");
+        let p = preview(r#"{"ok":true,"name":"BTC","needsConfirmation":true,"ticket":{"highLeverage":true},"confirmationWarnings":["Above 10x."]}"#);
+        let hint = preview_confirm_hint(&p, &t).unwrap();
+        assert!(hint.ends_with("To go ahead, type the sentence: --confirm-name \"I understand a gap can liquidate me\""), "{hint}");
+        let ask: ponk::PerpAcknowledged =
+            serde_json::from_str(r#"{"ok":false,"needsConfirmation":true,"highLeverage":true,"name":"BTC","confirmationWarnings":["w"]}"#).unwrap();
+        let lines = acknowledge_lines(&ask, "a1", true);
+        assert_eq!(lines[0], "That is not the sentence. Nothing changed.");
+        assert!(lines.last().unwrap().ends_with("--confirm-name \"I understand a gap can liquidate me\""));
+        let e = ponk::Error::InvalidArgument("Above 10x. To go ahead, type \"I understand a gap can liquidate me\" to confirm.".into());
+        assert!(with_flag_hint(e).to_string().contains("--confirm-name"));
+    }
+
+    #[test]
+    fn stop_management_reads_as_set_and_a_dash_when_unknown() {
+        assert_eq!(manager_line(Some(true), Some(true), Some(0.03)), "break-even at +1R, trail 3.0% behind the best price from +2R");
+        assert_eq!(manager_line(Some(false), Some(false), None), "break-even off, trail off");
+        assert!(manager_line(None, None, None).contains(DASH));
+    }
+
+    #[test]
+    fn a_public_trade_open_is_never_a_zero() {
+        let open: ponk::PerpResult = serde_json::from_str(r#"{"status":"open","realizedUsd":null}"#).unwrap();
+        assert_eq!(result_text(&open), "open");
+        let closed: ponk::PerpResult = serde_json::from_str(r#"{"status":"closed","realizedUsd":25.5,"roePct":12.75}"#).unwrap();
+        assert!(result_text(&closed).contains("25.5"));
     }
 }

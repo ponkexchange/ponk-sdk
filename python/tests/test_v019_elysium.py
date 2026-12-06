@@ -8,7 +8,7 @@ from ponk import evm
 
 class ElysiumTest(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(ponk.__version__, "0.19.0")
+        self.assertGreaterEqual(tuple(int(x) for x in ponk.__version__.split(".")), (0, 19, 0))
 
     def test_chain_tables(self):
         self.assertIn("elysium", evm.CHAINS)

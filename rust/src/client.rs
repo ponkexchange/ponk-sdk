@@ -1204,7 +1204,10 @@ impl Client {
     }
 
     /// `DELETE /v1/agents/{id}`. Delete a finished agent. Refused (409) while
-    /// it still holds a position or a balance. Moves no funds.
+    /// it still holds a position or a balance. A Perpetuals agent is refused
+    /// while its Hyperliquid account holds a position or $0.01 or more, a
+    /// withdrawal is on its way, or the account cannot be read; a practice
+    /// one, or one never authorized, always deletes. Moves no funds.
     pub async fn delete_agent(&self, agent_id: &str) -> Result<()> {
         self.delete::<Option<serde_json::Value>>(&format!("/v1/agents/{}", seg(agent_id)))
             .await
@@ -3059,6 +3062,41 @@ impl Client {
     pub async fn perp_book(&self, market: Option<&str>) -> Result<PerpBook> {
         self.get(&with_query("/public/wallets/perp/book", &[("market", market.map(str::to_string))]))
             .await
+    }
+
+    /// `GET /public/perp/markets/{id}/book`. One market's order book now,
+    /// bids and asks best first, with the mid and the spread. `sig_figs`
+    /// groups prices to 2 to 5 significant figures; `None` is full precision.
+    /// No key needed. ([`Client::perp_book`] is the curated wallets' long and
+    /// short book, a different read.)
+    pub async fn perp_order_book(&self, market: &str, sig_figs: Option<u32>) -> Result<PerpOrderBook> {
+        if let Some(n) = sig_figs {
+            if !crate::perpetuals::BOOK_SIG_FIGS.contains(&n) {
+                return Err(Error::InvalidArgument("sig_figs is 2 to 5, or None for full precision".into()));
+            }
+        }
+        self.get(&with_query(
+            &format!("/public/perp/markets/{}/book", seg(market)),
+            &[("sigFigs", sig_figs.map(|n| n.to_string()))],
+        ))
+        .await
+    }
+
+    /// `GET /public/perp/results`. Ponk's live Perpetuals agents' real trades,
+    /// newest first: entry and exit, realized after Hyperliquid's trading fees
+    /// and funding, ROE on the margin. `market` narrows it to one; `limit` is
+    /// 1 to 100 (50 by default). No key needed.
+    pub async fn perp_results(&self, market: Option<&str>, limit: Option<u32>) -> Result<PerpResults> {
+        if let Some(n) = limit {
+            if n == 0 || n > crate::perpetuals::MAX_RESULTS {
+                return Err(Error::InvalidArgument("limit is 1 to 100".into()));
+            }
+        }
+        self.get(&with_query(
+            "/public/perp/results",
+            &[("market", market.map(str::to_string)), ("limit", limit.map(|n| n.to_string()))],
+        ))
+        .await
     }
 
     /// `POST /public/perp/parse`. Read one Perpetuals sentence, touching no
