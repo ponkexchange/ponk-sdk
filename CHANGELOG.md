@@ -3,6 +3,67 @@
 Both clients carry the same version from 0.4.0 on. Python lives in
 `python/ponk/_version.py`, Rust in `rust/Cargo.toml`.
 
+## 0.21.0
+
+Parity with the live API, in both clients and the CLI.
+
+- **$PONK holder tiers.** 1,000,000 PONK takes 10% off every agent fee and
+  5,000,000 PONK takes 20% off; they do not stack, the higher one wins.
+  `ponk_perks` reads `tier` (`none`, `1m`, `5m`), `next_tier` (the tier above
+  with `shortfall_ui`, `None` at the top) and `tiers`, and every fee carries
+  `tiers` (what each tier pays) with `rate_for("1m" | "5m")`. New models
+  `PonkTierRate`, `PonkTierInfo`, `PonkNextTier`. CLI `ponk perks <wallet>`.
+  A copilot plan's `totals` document `ponk_tier` and the 5M rates
+  (`ponk_fee_holder_5m_bps`, `activation_fee_holder_5m_bps`,
+  `exit_fee_holder_5m_bps`). `exit_fee(agent_id)` (wallet session) states an
+  LP agent's exit rate with the owner's `ponk_tier`.
+- **Fixed, Python:** the published holder constants were stale.
+  `ACTIVATION_FEE_HOLDER_BPS` is 90 (was 50), `ACTIVATION_FEE_API_HOLDER_BPS`
+  135 (was 75), `EXIT_FEE_HOLDER_BPS` 90 (was 50), matching the fee model.
+  New: `ACTIVATION_FEE_HOLDER_5M_BPS` (80), `ACTIVATION_FEE_API_HOLDER_5M_BPS`
+  (120), `EXIT_FEE_HOLDER_5M_BPS` (80), `FARM_REWARD_FEE_HOLDER_5M_BPS`
+  (800), `PONK_TIERS`, `PONK_TIER_THRESHOLDS`, `PONK_TIER_DISCOUNT_PERCENT`.
+  The live rates are still the perks read's.
+- **Perpetuals funding from a Solana wallet.** `perp_sol_fund_prepare`
+  (`POST /perp-agents/{id}/fund/solana/prepare`: one unsigned, simulated
+  transaction, what arrives, the least that may, Relay's fee, the Solana
+  fee), `perp_sol_fund_submit` (sends the owner's signed transaction once)
+  and `perp_sol_fundings` (every deposit, its status and links). WALLET
+  SESSION routes: Python sends `session_token` only and never the API key
+  there; Rust takes the session as the first argument.
+- **Solana payouts.** `perp_sol_payouts` (`GET
+  /perp-agents/{id}/payouts/solana`), and `solana_payout` on each ledger
+  withdrawal (`PerpSolPayout`: `sent`, `burned`, `attested`, `delivered`,
+  `minted_usd`, `mint_tx`, `outcome_unknown`). Wallet session. CLI
+  `ponk perpetuals fundings <id>` and `payouts <id>` with `PONK_SESSION`.
+- **The cards after a close.** `agent_exit_card` (`GET
+  /agents/{id}/exit-card`, an `ExitSnapshot`) and `position_close_card`
+  (`GET /positions/close-card/{signature}`, `PositionCloseCard`), wallet
+  session.
+- **Custom rules, switched off for accounts.** `perp_agent_rules`,
+  `set_perp_agent_rules`, `validate_custom_rules`, `rules` on Perpetuals
+  create and preview (with rules `direction` may be `both`; Python
+  `rules=`, Rust `PerpTrade::rules`, CLI `--rules FILE` and `--side both`),
+  `rules` on the agent's config, `rule_warnings` on the preview and the
+  create, and Jupiter order rules (`order_rules`, `create_order_rule`,
+  `update_order_rule`, `delete_order_rule`). CLI `ponk perpetuals rules` and
+  `set-rules`. These routes answer 404 until Ponk switches custom rules on.
+- **The hedged LP agent, not enabled for accounts yet.** `hedge_preview`,
+  `hedge`, `set_hedge` and `hedge_off` (`/v1/agents/hedge/preview`,
+  `/v1/agents/{id}/hedge`). Every hedge route answers 404 until Ponk turns it
+  on. Rust `HedgePreviewRequest` and `HedgeSettings` are the bodies.
+- **Instant owner actions.** A close, a stop move or an exit wakes the
+  Perpetuals agent to act at once rather than at its next scheduled check;
+  the docstrings say so.
+- **Fee legs.** A Ponk fee Hyperliquid would refuse is never sent: it stays
+  `pending` until it can go and never holds up a withdrawal or an entry.
+  The refusal detail the server stores is not served by the API, so the
+  clients carry no field for it.
+- **Rust, breaking for struct literals:** `PerpTrade` gains `rules`,
+  `FeeRates` gains `tiers`, `PonkPerks` gains `tier`, `next_tier`, `tiers`,
+  `PerpWithdrawal` gains `solana_payout`. Build a `PerpTrade` with
+  `PerpTrade::new` and the read models with `..Default::default()`.
+
 ## 0.20.0
 
 Perpetuals parity with the live API, in both clients and the CLI.

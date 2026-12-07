@@ -165,6 +165,12 @@ pub use models::{
     PerpStopAnswer, PerpTicket, PerpWallet, PerpWalletPnl, PerpWithdrawal,
 };
 pub use models::{
+    ExitFeeQuote, Hedge, HedgeLink, HedgePreview, HedgePreviewRequest, HedgeSet, HedgeSettings,
+    OrderRule, OrderRuleLink, OrderRules, PerpRules, PerpSolDeposit, PerpSolFundingQuote,
+    PerpSolFundingSent, PerpSolPayout, PonkNextTier, PonkTierInfo, PonkTierRate,
+    PositionCloseCard, RulesCheck, RulesSaved,
+};
+pub use models::{
     PerpBookLevel, PerpOrderBook, PerpResult, PerpResultIdentity, PerpResults, PerpResultsSummary,
     PerpSolFunding, PerpSolanaPayout,
 };

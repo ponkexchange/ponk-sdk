@@ -116,6 +116,9 @@ pub const MIN_CAPITAL_USD: u32 = 10;
 /// The two sides. The agent never reverses the one you chose.
 pub const DIRECTIONS: [&str; 2] = ["long", "short"];
 
+/// The custom rule targets [`crate::Client::validate_custom_rules`] takes.
+pub const RULE_TARGETS: [&str; 2] = ["perps", "orders"];
+
 /// The orders the markets board takes (`sort=`), largest first.
 pub const MARKET_SORTS: [&str; 5] = ["volume", "oi", "change", "funding", "leverage"];
 
@@ -243,6 +246,12 @@ pub struct PerpTrade {
     pub trail: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trail_fraction: Option<f64>,
+    /// A custom rule set ([`crate::Client::set_perp_agent_rules`] documents
+    /// its shape). With one, `direction` may be `both`. Switched off for
+    /// accounts until Ponk turns custom rules on: a trade with rules is
+    /// refused until then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<serde_json::Value>,
 }
 
 impl PerpTrade {
@@ -267,7 +276,15 @@ impl PerpTrade {
             break_even: None,
             trail: None,
             trail_fraction: None,
+            rules: None,
         }
+    }
+
+    /// Run the agent on a custom rule set. With rules `direction` may be
+    /// `both`, each `open` rule naming its side.
+    pub fn rules(mut self, rules: serde_json::Value) -> Self {
+        self.rules = Some(rules);
+        self
     }
 
     /// Move the stop to break-even once the trade has gained its stop
@@ -328,8 +345,10 @@ impl PerpTrade {
     /// including the market's maximum leverage, because it reads live prices.
     pub fn check(&self) -> Result<(), Error> {
         check_leverage(self.leverage)?;
-        if !DIRECTIONS.contains(&self.direction.as_str()) {
-            return Err(Error::InvalidArgument("Say long or short.".into()));
+        let both_with_rules = self.direction == "both" && self.rules.is_some();
+        if !both_with_rules && !DIRECTIONS.contains(&self.direction.as_str()) {
+            let said = if self.rules.is_some() { "Say long, short or both." } else { "Say long or short." };
+            return Err(Error::InvalidArgument(said.into()));
         }
         if let Some(f) = self.trail_fraction {
             if !(TRAIL_FRACTION_MIN..=TRAIL_FRACTION_MAX).contains(&f) {

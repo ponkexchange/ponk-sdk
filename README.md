@@ -303,12 +303,23 @@ on a create, `evm_open_cost` before one, `fees` on a plan, and `exit_fees`
 with `exit_fee_bps` on an EVM withdrawal or exit. Gas is
 paid from the agent's own wallet.
 
+$PONK holder tiers (0.21.0): 1,000,000 PONK takes 10% off every agent fee and
+5,000,000 PONK takes 20% off; they do not stack, the higher one wins.
+`ponk_perks(wallet)` (no key, CLI `ponk perks <wallet>`) returns the wallet's
+`tier` (`none`, `1m`, `5m`), `next_tier` with the PONK still needed, every
+tier, and each fee's rate per tier (`fee.tiers`, `fee.rate_for("5m")`).
+A copilot plan's `totals` carry `ponk_tier` and the 5M rates beside the 1M
+ones, and `exit_fee(agent_id)` states an LP agent's exit rate with the
+owner's tier.
+
 ### Done on ponk.exchange
 
-Four steps take your wallet in the browser and have no method here: signing an
-agent's mandate, renewing it, revoking it (which exits the position first), and
-the shareable exit card. `fund_link(agent_id)` opens the page for the first
-two.
+Three steps take your wallet in the browser and have no method here: signing
+an agent's mandate, renewing it, and revoking it (which exits the position
+first). `fund_link(agent_id)` opens the page for the first two. The P&L card
+the app opens after every close is readable with a wallet session (0.21.0):
+`agent_exit_card(agent_id)` for an agent's latest exit and
+`position_close_card(signature)` for a position closed from your own wallet.
 
 ## Perpetuals agents on Hyperliquid
 
@@ -380,12 +391,48 @@ ponk perpetuals exit <id> --confirm
 A key creates the agent and can preview, close, move the stop closer, pause,
 resume and exit it, read its account, ledger, decision feed and closing card,
 and plan and start a fleet from one sentence (`copilot_perp_plan`,
-`copilot_perp_start`). Two steps are wallet signatures in the app and have no
-method here: authorizing the agent (which proves the address withdrawals go
-to) and funding its Hyperliquid account. An exit always withdraws to that
-proven address. `practice=True` runs the same trade on live mainnet prices
-with a practice balance and sends nothing. `network` on every answer names
-the Hyperliquid network the agent trades on.
+`copilot_perp_start`). Authorizing the agent (which proves the address
+withdrawals go to) is a wallet signature in the app and has no method here.
+An exit always withdraws to that proven address, or as USDC to the owner's
+Solana wallet when the authorization names a Solana payout. `practice=True`
+runs the same trade on live mainnet prices with a practice balance and sends
+nothing. `network` on every answer names the Hyperliquid network the agent
+trades on. A close, a stop move or an exit wakes the agent to act at once
+rather than at its next scheduled check.
+
+**Funding from a Solana wallet (0.21.0).** Where `perp_agent(id).sol_funding`
+is set, a live mainnet agent can be funded with SOL or USDC from the owner's
+Solana wallet, arriving as USDC on its Hyperliquid account through Relay.
+These routes take a WALLET SESSION, never an API key, because the deposit is
+the owner's own signature: `perp_sol_fund_prepare(id, asset="SOL",
+amount="2.5")` returns one unsigned, already simulated transaction with what
+arrives, the least that may and Relay's fee; the wallet signs it without
+sending, and `perp_sol_fund_submit(id, funding_id=..., signed_transaction=...)`
+sends it once. `perp_sol_fundings(id)` lists every deposit and its status
+(an `unknown` one is read again, never resent). Withdrawals paid to the
+Solana wallet are in `perp_sol_payouts(id)` and on each ledger withdrawal as
+`solana_payout`, delivered once the USDC is minted. CLI: `ponk perpetuals fundings <id>` and `payouts <id>` with
+`PONK_SESSION`.
+
+**Custom rules (0.21.0, switched off for accounts).** A Perpetuals agent can
+run a rule set (`if` all or any of 1 to 6 conditions on the mark, moves,
+funding, volatility, unrealized P&L, ROE, the position and the clock, `then`
+open, add, reduce, close, tighten the stop or pause), with a cooldown and a
+daily action budget, every action through the signed mandate, the risk
+checks and Liquidation Guard. `perp_agent_rules`, `set_perp_agent_rules`,
+`validate_custom_rules`, `rules=` on create and preview (where `direction`
+may then be `both`), and Jupiter order rules (`order_rules`,
+`create_order_rule`, `update_order_rule`, `delete_order_rule`), which prepare
+orders and send the owner a link to sign, never placing one. These routes
+answer 404 until Ponk switches custom rules on.
+
+### The hedged LP agent (not enabled for accounts yet)
+
+An LP agent with a linked Perpetuals agent that shorts its volatile token on
+Hyperliquid. It is built and switched off: `hedge_preview`, `hedge`,
+`set_hedge` and `hedge_off` (`/v1/agents/hedge/preview`,
+`/v1/agents/{id}/hedge`) answer 404 until Ponk turns it on. The methods are
+here so code written against them works the day it is.
 
 
 **They never compute a number the server did not send.** Every USD field
@@ -415,6 +462,7 @@ retrying an authentication failure forever.
 | **Act** (`trade` scope) | `create_agent` · `copy_agent` (Python) · `optimize_draft` · `pause_agent` · `resume_agent` · `set_dry_run` · `set_mode` · `update_config` · `update_exits` · `set_auto_compound` · `set_autonomous` · `share_agent` · `unshare_agent` · `follow` · `unfollow` · `claim_handle` · `compound` · `withdraw` · `exit_agent` · `rebalance` · `collect_fees` · `rename_agent` · `delete_agent` · `create_agent_wallet` · `custody_withdraw` · `custody_exit` |
 | **EVM chains** (0.15.0) | `evm_chains` · `evm_pools` · `evm_pool` · `evm_token` · `evm_open_cost` · `create_evm_agent` · `set_stake_rewards` · `copilot_evm_plan` · `copilot_evm_get_plan` · `copilot_evm_start` · `evm_fleet` · helpers `pool_id` · `v4_pool_id` · `token_id` · `parse_evm_id` · `wei_to_native` · `fund_link` · `fund_links`. Every agent read and control above works on an EVM agent by id. |
 | **All chains** (0.16.0) | `chains` on `leaderboard` · `calls_feed` · `top_calls` · `callers_board` · `x_feed` · `x_trending` · `x_callers` · `wallets_feed` · `wallet_activity` (Rust: the `_on` methods, `CallsFeedQuery`, `XFeedQuery.chains`, `WalletFeedQuery.chains`) · `feed_prefs` · `set_feed_prefs` · `weekly_recap` (Rust: `weekly_recap_typed`) · EVM token ids on `x_token` · `call_preview` · `post_call` · EVM shapes on `create_evm_agent` · `evm_open_cost` · `copilot_evm_plan` |
+| **0.21.0** | $PONK tiers on `ponk_perks` (`tier`, `next_tier`, `tiers`, each fee's `tiers`) · `exit_fee` · `agent_exit_card` · `position_close_card` · Perpetuals funding from Solana: `perp_sol_fund_prepare` · `perp_sol_fund_submit` · `perp_sol_fundings` · `perp_sol_payouts` (wallet session) · `solana_payout` on ledger withdrawals · custom rules, switched off for accounts: `perp_agent_rules` · `set_perp_agent_rules` · `validate_custom_rules` · `order_rules` · `create_order_rule` · `update_order_rule` · `delete_order_rule` · hedged LP agent, switched off for accounts: `hedge_preview` · `hedge` · `set_hedge` · `hedge_off` |
 | **Fleet** | `create_agents` · `fund_prepare` · `fleet` · `iter_fleet` / `fleet_all` · `get_batch` · `exit_agents` · `withdraw_agents` · `claim_agents` (Rust: `claim_agents` / `claim_all_agents`) |
 | **0.17.0** | `claim_agents` (collect all, to your wallet by default) · `agent_positions` (one position shape on every chain) · `agent_action` (claim, compound or rebalance on one route) · `registry` (what every venue can do, no key) · `wallet_history` (any wallet's LP value line, no key) · farming rewards on Solana agents' `agent_performance` · PancakeSwap Infinity Bin |
 | **Swap orders** | `plan_orders` (one sign link) · `orders_challenge` · `orders_verify` · `orders_refresh` · `orders_logout` · `order_mint_support` · `craft_order_deposit` · `create_price_order` · `create_dca_order` · `cancel_order` · `confirm_order_cancel` · `list_orders` · `cancel_orders` · `confirm_order_cancels` |

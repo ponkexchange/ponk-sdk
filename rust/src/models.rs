@@ -107,11 +107,42 @@ impl PoolSnapshot {
     }
 }
 
+/// What one $PONK holder tier pays for one fee: `tier` (`1m` or `5m`), the
+/// rate in basis points and in percent.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct PonkTierRate {
+    pub tier: Option<String>,
+    pub bps: Option<u16>,
+    pub percent: Option<f64>,
+}
+
+/// One $PONK holder tier: `tier` (`1m` or `5m`), the whole PONK it takes and
+/// the percent it takes off every agent fee (10 or 20).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PonkTierInfo {
+    pub tier: Option<String>,
+    pub threshold_ui: Option<u64>,
+    pub discount_percent: Option<u16>,
+}
+
+/// The tier above a wallet's own and the whole PONK still needed for it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PonkNextTier {
+    pub tier: Option<String>,
+    pub threshold_ui: Option<u64>,
+    pub shortfall_ui: Option<f64>,
+    pub discount_percent: Option<u16>,
+}
+
 /// One fee rate, undiscounted and as actually charged to a wallet.
 ///
 /// `base_*` is the list rate, `effective_*` is what this wallet pays right
-/// now, and `holder_*` is what a qualifying $PONK holder pays whether or not
-/// this wallet qualifies today.
+/// now, and `holder_*` is what a 1,000,000 PONK holder pays whether or not
+/// this wallet qualifies today. `tiers` is what each holder tier pays,
+/// lowest first (1M PONK: 10% off, 5M PONK: 20% off; they do not stack).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FeeRates {
@@ -121,9 +152,25 @@ pub struct FeeRates {
     pub effective_percent: Option<f64>,
     pub holder_bps: Option<u16>,
     pub holder_percent: Option<f64>,
+    pub tiers: Vec<PonkTierRate>,
+}
+
+impl FeeRates {
+    /// The rate the holder tier `tier` (`1m` or `5m`) pays, if listed.
+    pub fn rate_for(&self, tier: &str) -> Option<&PonkTierRate> {
+        self.tiers.iter().find(|t| t.tier.as_deref() == Some(tier))
+    }
 }
 
 /// $PONK holder benefits for one wallet.
+///
+/// Two holder tiers that do not stack, the higher one wins: 1,000,000 PONK
+/// takes 10% off every agent fee, 5,000,000 PONK takes 20% off. `tier` is
+/// this wallet's (`none`, `1m` or `5m`), `next_tier` the tier above it with
+/// the PONK still needed (`None` at the top), `tiers` every tier, lowest
+/// first. `threshold_ui` and `shortfall_ui` are the first (1M) tier's;
+/// `discount_percent` is this wallet's own tier's, or the 1M tier's when it
+/// holds none. Each fee's `tiers` lists what each tier pays.
 ///
 /// `api_agent_fee` is the rate an agent created through this API pays, which
 /// is higher than `managed_agent_fee`, the rate for an agent created in the
@@ -141,6 +188,10 @@ pub struct PonkPerks {
     pub shortfall_ui: Option<f64>,
     /// Percent OFF the rate for holders, so `10` means a tenth off.
     pub discount_percent: Option<u16>,
+    /// This wallet's holder tier: `none`, `1m` or `5m`.
+    pub tier: Option<String>,
+    pub next_tier: Option<PonkNextTier>,
+    pub tiers: Vec<PonkTierInfo>,
     pub managed_agent_fee: Option<FeeRates>,
     pub api_agent_fee: Option<FeeRates>,
     pub non_custodial_agent_fee: Option<FeeRates>,
@@ -5611,6 +5662,10 @@ pub struct PerpPreview {
     pub trail_fraction: Option<f64>,
     pub break_even_at_px: Option<f64>,
     pub trail_starts_at_px: Option<f64>,
+    /// The custom rule set as the server normalised it, when one was sent,
+    /// and what it warns about.
+    pub rules: Option<serde_json::Value>,
+    pub rule_warnings: Vec<String>,
 }
 
 /// The new agent and its ticket; or, from
@@ -5635,6 +5690,8 @@ pub struct PerpCreated {
     pub ticket_figures: Option<PerpTicket>,
     pub fees: Option<PerpFeeRates>,
     pub warnings: Vec<String>,
+    /// What the custom rule set warns about (empty without rules).
+    pub rule_warnings: Vec<String>,
     pub next: Option<String>,
     pub agent_id: Option<String>,
     pub request: Option<String>,
@@ -5800,11 +5857,16 @@ pub struct PerpAgentConfig {
     pub break_even: Option<bool>,
     pub trail: Option<bool>,
     pub trail_fraction: Option<f64>,
+    /// The custom rule set the agent runs (`None` without rules). Rules are
+    /// switched off for accounts until Ponk turns them on.
+    pub rules: Option<serde_json::Value>,
 }
 
 /// The limits in force for funding the agent from a Solana wallet, in
-/// dollars. Present only where it is switched on, for a live mainnet agent;
-/// the deposit is signed by the owner's Solana wallet in the app.
+/// dollars. Present only where it is switched on, for a live mainnet agent.
+/// The deposit is signed by the owner's own Solana wallet: an API key never
+/// reaches those routes, a wallet session does
+/// ([`Client::perp_sol_fund_prepare`](crate::Client::perp_sol_fund_prepare)).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PerpSolFunding {
@@ -5914,7 +5976,9 @@ pub struct PerpFundingPayment {
 }
 
 /// One Ponk fee transfer: `kind` (`activation`, `performance`, `exit`) and
-/// `recipient` (`treasury`, `referrer`).
+/// `recipient` (`treasury`, `referrer`). A fee Hyperliquid would refuse is
+/// never sent: it stays `pending` until it can go, and it never holds up the
+/// owner's withdrawal or the agent's entry.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PerpFeeLeg {
@@ -5927,6 +5991,7 @@ pub struct PerpFeeLeg {
 }
 
 /// One withdrawal to the address proven in the agent's authorization.
+/// `solana_payout` is set when it was paid to the owner's Solana wallet.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PerpWithdrawal {
@@ -5938,6 +6003,7 @@ pub struct PerpWithdrawal {
     pub destination: Option<String>,
     pub sentence: Option<String>,
     pub at: Option<String>,
+    pub solana_payout: Option<PerpSolPayout>,
 }
 
 /// Everything the agent did on Hyperliquid, newest first.
@@ -6292,4 +6358,384 @@ impl PerpFleetStop {
         };
         Ok(Self { fleet: serde_json::from_value(value)?, answers })
     }
+}
+
+
+// --------------------------------------------------------------------------
+// 0.21.0
+// --------------------------------------------------------------------------
+
+/// What an exit or a withdrawal of this agent is charged, shown before the
+/// owner confirms ([`Client::exit_fee`](crate::Client::exit_fee)).
+///
+/// `applies` is whether a withdrawal made now pays the exit fee; `fee_bps`
+/// the rate in basis points of what is withdrawn (0 when the fee is switched
+/// off). `ponk_tier` is the owner's $PONK holder tier (`none`, `1m` at 10%
+/// off, `5m` at 20% off) and `holds_ponk` whether it is any tier. An agent
+/// that never opened a position (`deployed` false) pays nothing, and an
+/// approval signed before the fee existed (`mandate_covers` false) pays
+/// nothing until it is renewed. `statement` is the sentence for a confirm
+/// dialog.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ExitFeeQuote {
+    pub applies: Option<bool>,
+    pub fee_bps: Option<u16>,
+    pub holds_ponk: Option<bool>,
+    pub ponk_tier: Option<String>,
+    pub deployed: Option<bool>,
+    pub mandate_covers: Option<bool>,
+    pub statement: Option<String>,
+}
+
+/// The closing card of a position the owner closed from their own wallet,
+/// keyed by the close transaction
+/// ([`Client::position_close_card`](crate::Client::position_close_card)).
+///
+/// `pnl_usd` is the realized P&L stored when the close was reported (the
+/// value at the last read before signing, less the cost basis),
+/// `capital_usd` what it is measured on and `pnl_pct` the percent of it.
+/// `fees_usd` and `il_usd` are not separable per position and stay `None`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct PositionCloseCard {
+    pub signature: Option<String>,
+    pub dex: Option<String>,
+    pub position_address: Option<String>,
+    pub pool_address: Option<String>,
+    pub pnl_usd: Option<f64>,
+    pub pnl_pct: Option<f64>,
+    pub capital_usd: Option<f64>,
+    pub value_usd: Option<f64>,
+    pub fees_usd: Option<f64>,
+    pub il_usd: Option<f64>,
+    pub closed_at: Option<String>,
+}
+
+/// One UNSIGNED Solana transaction that deposits SOL or USDC into a
+/// Perpetuals agent's own Hyperliquid account as USDC, through Relay,
+/// simulated against live state before it is returned
+/// ([`Client::perp_sol_fund_prepare`](crate::Client::perp_sol_fund_prepare)).
+///
+/// `transaction` is base64 for the owner's Solana wallet to sign (sign only,
+/// do not send: [`Client::perp_sol_fund_submit`](crate::Client::perp_sol_fund_submit)
+/// sends it once). `amount_usd` is what is paid in, `arrives_usd` what Relay
+/// quoted to arrive and `at_least_usd` its slippage floor, `relay_fee_usd`
+/// Relay's own fee, `network_fee_sol` the Solana fee. A refund goes back to
+/// `refund_to`. The prepared deposit expires at `expires_at`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PerpSolFundingQuote {
+    pub funding_id: Option<String>,
+    pub transaction: Option<String>,
+    pub asset: Option<String>,
+    pub amount: Option<String>,
+    #[serde(deserialize_with = "de_decimal_string")]
+    pub amount_usd: Option<String>,
+    #[serde(deserialize_with = "de_decimal_string")]
+    pub arrives_usd: Option<String>,
+    #[serde(deserialize_with = "de_decimal_string")]
+    pub at_least_usd: Option<String>,
+    #[serde(deserialize_with = "de_decimal_string")]
+    pub relay_fee_usd: Option<String>,
+    pub time_estimate_secs: Option<u64>,
+    pub route: Option<String>,
+    #[serde(deserialize_with = "de_decimal_string")]
+    pub network_fee_sol: Option<String>,
+    pub refund_to: Option<String>,
+    pub relay_request_id: Option<String>,
+    pub slippage_bps: Option<u32>,
+    pub agent_account: Option<String>,
+    pub expires_at: Option<String>,
+    pub simulated: Option<bool>,
+}
+
+/// A deposit sent: `status` is `submitted`, or `unknown` when the send
+/// answered with an error and the chain decides. Never sent twice: read
+/// [`Client::perp_sol_fundings`](crate::Client::perp_sol_fundings) rather
+/// than submit again.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PerpSolFundingSent {
+    pub funding_id: Option<String>,
+    pub status: Option<String>,
+    pub signature: Option<String>,
+    pub sentence: Option<String>,
+}
+
+/// One deposit from a Solana wallet, newest first. `status` is `prepared`,
+/// `submitted`, `landed`, `delivered`, `refunded` (Relay refunds to the same
+/// Solana wallet), `failed`, `expired`, `unknown` or `relay_unknown`;
+/// `outcome_unknown` is true for the last two, while the chain or Relay has
+/// not said which. `links` holds where each leg can be checked (`solana`,
+/// `relay`, `delivery`, `refund`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PerpSolDeposit {
+    pub id: Option<String>,
+    pub asset: Option<String>,
+    pub amount: Option<String>,
+    #[serde(deserialize_with = "de_decimal_string")]
+    pub arrives_usd: Option<String>,
+    #[serde(deserialize_with = "de_decimal_string")]
+    pub at_least_usd: Option<String>,
+    pub status: Option<String>,
+    pub sentence: Option<String>,
+    pub signature: Option<String>,
+    pub relay_request_id: Option<String>,
+    pub destination_tx: Option<String>,
+    pub wallet: Option<String>,
+    pub outcome_unknown: Option<bool>,
+    pub links: Option<serde_json::Value>,
+    pub created_at: Option<String>,
+}
+
+/// A withdrawal paid as USDC to the owner's Solana wallet through Circle.
+///
+/// `status` is `sent`, `burned`, `attested` or `delivered` (once the USDC is
+/// minted into `usdc_account`, read from the Solana side), `amount_usd` what
+/// left Hyperliquid and `minted_usd` what arrived (`None` until it did),
+/// `burn_tx` and `mint_tx` the two legs. `outcome_unknown` is true while a
+/// payout is overdue and not delivered: read it again rather than retry,
+/// nothing is ever sent twice.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PerpSolPayout {
+    pub withdrawal_id: Option<String>,
+    pub wallet: Option<String>,
+    pub usdc_account: Option<String>,
+    #[serde(deserialize_with = "de_decimal_string")]
+    pub amount_usd: Option<String>,
+    #[serde(deserialize_with = "de_decimal_string")]
+    pub minted_usd: Option<String>,
+    pub status: Option<String>,
+    pub outcome_unknown: Option<bool>,
+    pub burn_tx: Option<String>,
+    pub mint_tx: Option<String>,
+    pub sentence: Option<String>,
+    pub created_at: Option<String>,
+}
+
+/// A Perpetuals agent's custom rule set (`None` without rules), whether
+/// rules can be set on it (`enabled`: false while rules are switched off,
+/// or on a hedge), its `direction` and its largest position
+/// (`max_position_usd`, capital times leverage), which an `open` or `add`
+/// rule's `size_usd` may not pass.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PerpRules {
+    pub enabled: Option<bool>,
+    pub rules: Option<serde_json::Value>,
+    pub direction: Option<String>,
+    pub max_position_usd: Option<f64>,
+}
+
+/// A rule set saved (`rules` as normalised, `None` when removed) and what it
+/// warns about.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct RulesSaved {
+    pub ok: Option<bool>,
+    pub rules: Option<serde_json::Value>,
+    pub warnings: Vec<String>,
+}
+
+/// A rule set checked exactly as create and update check it, creating
+/// nothing. A refused set is an `Err` naming the field.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct RulesCheck {
+    pub ok: Option<bool>,
+    pub config: Option<serde_json::Value>,
+    pub warnings: Vec<String>,
+}
+
+/// One link an order rule prepared: the `/orders/sign` page that signs
+/// exactly the orders the rule named, in the owner's own wallet, until
+/// `expires_at`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct OrderRuleLink {
+    pub id: Option<String>,
+    pub fired_at: Option<String>,
+    pub expires_at: Option<String>,
+    pub sign_url: Option<String>,
+    pub reason: Option<String>,
+}
+
+/// One Jupiter order rule. When its condition holds the server PREPARES the
+/// orders and notifies the owner with a link to sign them; it never places
+/// an order itself. `status` is `active`, `paused` or `done`; `armed` is
+/// whether the condition was false at some read since the last fire.
+/// `links` are its last 5 prepared links.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct OrderRule {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub wallet: Option<String>,
+    pub status: Option<String>,
+    pub config: Option<serde_json::Value>,
+    pub fires: Option<i64>,
+    pub armed: Option<bool>,
+    pub last_fired_at: Option<String>,
+    pub last_checked_at: Option<String>,
+    pub last_reason: Option<String>,
+    pub created_at: Option<String>,
+    pub links: Vec<OrderRuleLink>,
+}
+
+/// The account's order rules.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct OrderRules {
+    pub enabled: Option<bool>,
+    pub rules: Vec<OrderRule>,
+}
+
+/// What a hedge on a pool or LP agent would open now, creating nothing.
+///
+/// `eligible` false carries `why`. Otherwise `coin` is the Hyperliquid
+/// market and `token` the volatile token it shorts, `hedge_size` the short in
+/// the market's units and `hedge_usd` its notional at `mark_px`,
+/// `margin_needed_usd` and `capital_usd` what the hedge account needs,
+/// `below_minimum` whether the short is under Hyperliquid's smallest order.
+/// `basis` says what the size was read from (`position`, `deposit` or
+/// `none`). `funding_hourly` is Hyperliquid's hourly rate, never an APR;
+/// `funding_for_short` is `cost`, `income` or `none`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HedgePreview {
+    pub eligible: Option<bool>,
+    pub why: Option<String>,
+    pub coin: Option<String>,
+    pub token: Option<String>,
+    pub mark_px: Option<f64>,
+    pub funding_hourly: Option<f64>,
+    pub funding_for_short: Option<String>,
+    pub basis: Option<String>,
+    #[serde(deserialize_with = "de_decimal_string")]
+    pub hedge_size: Option<String>,
+    pub hedge_usd: Option<f64>,
+    pub margin_needed_usd: Option<f64>,
+    pub capital_usd: Option<f64>,
+    pub below_minimum: Option<bool>,
+}
+
+/// The link between an LP agent and the Perpetuals agent that hedges it.
+/// `ratio`, `band_pct` and `min_change_usd` are decimal strings.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HedgeLink {
+    pub lp_agent_id: Option<String>,
+    pub perp_agent_id: Option<String>,
+    pub coin: Option<String>,
+    pub volatile_token: Option<String>,
+    pub coin_unit: Option<i64>,
+    #[serde(deserialize_with = "de_decimal_string")]
+    pub ratio: Option<String>,
+    pub leverage: Option<i64>,
+    #[serde(deserialize_with = "de_decimal_string")]
+    pub band_pct: Option<String>,
+    #[serde(deserialize_with = "de_decimal_string")]
+    pub min_change_usd: Option<String>,
+    pub cooldown_secs: Option<i64>,
+    pub practice: Option<bool>,
+    pub enabled: Option<bool>,
+}
+
+/// A hedge set or switched off: the link, whether this call made the
+/// hedge's Perpetuals agent (`created`), what its account is funded with
+/// (`capital_usd`), `next` or `sentence`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HedgeSet {
+    pub hedge: Option<HedgeLink>,
+    pub created: Option<bool>,
+    pub capital_usd: Option<f64>,
+    pub next: Option<String>,
+    pub sentence: Option<String>,
+}
+
+/// The hedge as it stands. `exposure` is the volatile tokens the LP position
+/// holds (`volatileTokens`, `lpOpen`, `readAt`, `why`), `target_size` the
+/// short the hedge aims for, `hedge_size` the short it holds,
+/// `net_exposure_tokens` and `net_exposure_usd` what is left unhedged,
+/// `result` the hedge's own P&L (`hedgePnlUsd`) and funding (`fundingUsd`).
+/// `account` is the hedge agent's Hyperliquid account; `decision` its newest
+/// decision.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Hedge {
+    pub hedge: Option<HedgeLink>,
+    pub exposure: Option<serde_json::Value>,
+    #[serde(deserialize_with = "de_decimal_string")]
+    pub target_size: Option<String>,
+    #[serde(deserialize_with = "de_decimal_string")]
+    pub hedge_size: Option<String>,
+    #[serde(deserialize_with = "de_decimal_string")]
+    pub net_exposure_tokens: Option<String>,
+    pub net_exposure_usd: Option<f64>,
+    pub result: Option<serde_json::Value>,
+    pub perp_status: Option<String>,
+    pub account: Option<PerpAccount>,
+    pub mark_px: Option<f64>,
+    pub funding_hourly: Option<f64>,
+    pub decision: Option<serde_json::Value>,
+}
+
+/// The body of a hedge preview: an LP agent (`lp_agent_id`) or a pool
+/// (`chain`, `dex`, `pool_address`, with `capital_usd` or the planned
+/// `deposit_x` and `deposit_y`). Unset fields are left out and the server
+/// runs its defaults.
+#[derive(Debug, Clone, Default, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HedgePreviewRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lp_agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chain: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool_address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capital_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deposit_x: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deposit_y: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volatile_share: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leverage: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub practice: Option<bool>,
+}
+
+/// The body of a hedge set: turn it on (`enabled`) or change its settings.
+/// `band_pct` is percent of the target, 2 to 50; `practice` defaults on.
+/// Leverage and practice are set when the hedge is made. Unset fields are
+/// left out.
+#[derive(Debug, Clone, Default, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HedgeSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leverage: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub band_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_change_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cooldown_secs: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub practice: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capital_usd: Option<f64>,
 }

@@ -24,6 +24,26 @@ from decimal import Decimal
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Type, TypeVar
 
 __all__ = [
+    # 0.21.0
+    "ExitFeeQuote",
+    "Hedge",
+    "HedgeLink",
+    "HedgePreview",
+    "HedgeSet",
+    "OrderRule",
+    "OrderRuleLink",
+    "OrderRules",
+    "PerpRules",
+    "PerpSolDeposit",
+    "PerpSolFundingQuote",
+    "PerpSolFundingSent",
+    "PerpSolPayout",
+    "PonkNextTier",
+    "PonkTierInfo",
+    "PonkTierRate",
+    "PositionCloseCard",
+    "RulesCheck",
+    "RulesSaved",
     # 0.18.0, Perpetuals
     "PerpAccount",
     "PerpAgent",
@@ -656,12 +676,47 @@ class PoolHistory(Model):
 
 
 @dataclass
+class PonkTierRate(Model):
+    """What one $PONK holder tier pays for one fee: `tier` (`1m` or `5m`),
+    the rate in basis points and in percent."""
+
+    tier: Optional[str] = None
+    bps: Optional[int] = None
+    percent: Optional[float] = None
+
+
+@dataclass
+class PonkTierInfo(Model):
+    """One $PONK holder tier: `tier` (`1m` or `5m`), the whole PONK it takes
+    and the percent it takes off every agent fee (10 or 20)."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    tier: Optional[str] = None
+    threshold_ui: Optional[int] = None
+    discount_percent: Optional[int] = None
+
+
+@dataclass
+class PonkNextTier(Model):
+    """The tier above a wallet's own and the whole PONK still needed for it."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    tier: Optional[str] = None
+    threshold_ui: Optional[int] = None
+    shortfall_ui: Optional[float] = None
+    discount_percent: Optional[int] = None
+
+
+@dataclass
 class FeeRates(Model):
     """One fee rate, undiscounted and as actually charged to a wallet.
 
     `base_*` is the list rate, `effective_*` is what THIS wallet pays right
-    now, and `holder_*` is what a qualifying $PONK holder pays whether or not
-    this wallet qualifies.
+    now, and `holder_*` is what a 1,000,000 PONK holder pays whether or not
+    this wallet qualifies. `tiers` is what each holder tier pays, lowest
+    first (1M PONK: 10% off, 5M PONK: 20% off; they do not stack).
     """
 
     base_bps: Optional[int] = None
@@ -670,6 +725,14 @@ class FeeRates(Model):
     effective_percent: Optional[float] = None
     holder_bps: Optional[int] = None
     holder_percent: Optional[float] = None
+    tiers: List[PonkTierRate] = field(default_factory=list)
+
+    def rate_for(self, tier: str) -> Optional[PonkTierRate]:
+        """The rate the holder tier `tier` (`1m` or `5m`) pays, or `None`."""
+        for t in self.tiers:
+            if t.tier == tier:
+                return t
+        return None
 
     _ALIASES: ClassVar[Mapping[str, str]] = {
         "base_bps": "baseBps",
@@ -679,11 +742,20 @@ class FeeRates(Model):
         "holder_bps": "holderBps",
         "holder_percent": "holderPercent",
     }
+    _NESTED: ClassVar[Mapping[str, Any]] = {"tiers": (PonkTierRate,)}
 
 
 @dataclass
 class PonkPerks(Model):
     """$PONK holder benefits for one wallet.
+
+    Two holder tiers that do not stack, the higher one wins: 1,000,000 PONK
+    takes 10% off every agent fee, 5,000,000 PONK takes 20% off. `tier` is
+    this wallet's (`none`, `1m` or `5m`), `next_tier` the tier above it with
+    the PONK still needed (`None` at the top), `tiers` every tier, lowest
+    first. `threshold_ui` and `shortfall_ui` are the first (1M) tier's;
+    `discount_percent` is this wallet's own tier's, or the 1M tier's (10)
+    when it holds none. Each fee's `tiers` lists what each tier pays.
 
     `api_agent_fee` is the rate an agent created through this API pays, which
     is higher than `managed_agent_fee` (an agent created in the app). The rate
@@ -696,6 +768,10 @@ class PonkPerks(Model):
     holds: Optional[bool] = None
     shortfall_ui: Optional[float] = None
     discount_percent: Optional[int] = None
+    #: This wallet's holder tier: `none`, `1m` or `5m`.
+    tier: Optional[str] = None
+    next_tier: Optional[PonkNextTier] = None
+    tiers: List[PonkTierInfo] = field(default_factory=list)
     managed_agent_fee: Optional[FeeRates] = None
     api_agent_fee: Optional[FeeRates] = None
     non_custodial_agent_fee: Optional[FeeRates] = None
@@ -717,8 +793,11 @@ class PonkPerks(Model):
         "managed_agent_fee": "managedAgentFee",
         "api_agent_fee": "apiAgentFee",
         "non_custodial_agent_fee": "nonCustodialAgentFee",
+        "next_tier": "nextTier",
     }
     _NESTED: ClassVar[Mapping[str, Any]] = {
+        "next_tier": PonkNextTier,
+        "tiers": (PonkTierInfo,),
         "managed_agent_fee": FeeRates,
         "api_agent_fee": FeeRates,
         "non_custodial_agent_fee": FeeRates,
@@ -2801,7 +2880,11 @@ class CopilotPlan(Model):
     `inputs`, `sizing`, `legs` (pool with both mints and their verification,
     funding and deposit lamports, range, strategy, config), `totals` (with
     `ponk_fee_bps`, the Ponk fee on fees earned for this wallet, and
-    `ponk_fee_holder_bps`), `fleet_stop`, `notes`, `skipped` (each pool
+    `ponk_tier`, this wallet's $PONK holder tier, `none` signed out; then
+    each rate per tier: `ponk_fee_holder_bps` and `ponk_fee_holder_5m_bps`,
+    `activation_fee_bps`, `activation_fee_holder_bps` and
+    `activation_fee_holder_5m_bps`, `exit_fee_bps`, `exit_fee_holder_bps`
+    and `exit_fee_holder_5m_bps`), `fleet_stop`, `notes`, `skipped` (each pool
     looked at and not used, with its reason) and `resolved_tokens` (each
     token you named and the mint it was resolved to). The copilot plans
     Meteora DLMM, Meteora DAMM v2, Orca and Raydium pools. A refusal with
@@ -5537,6 +5620,10 @@ class PerpPreview(Model):
     trail_fraction: Optional[float] = None
     break_even_at_px: Optional[float] = None
     trail_starts_at_px: Optional[float] = None
+    #: The custom rule set as the server normalised it, when one was sent
+    #: (`None` without rules), and what it warns about.
+    rules: Optional[Dict[str, Any]] = None
+    rule_warnings: List[str] = field(default_factory=list)
 
     _NESTED: ClassVar[Mapping[str, Any]] = {"ticket": PerpTicket, "fees": PerpFeeRates}
 
@@ -5564,6 +5651,8 @@ class PerpCreated(Model):
     ticket_figures: Optional[PerpTicket] = None
     fees: Optional[PerpFeeRates] = None
     warnings: List[str] = field(default_factory=list)
+    #: What the custom rule set warns about (empty without rules).
+    rule_warnings: List[str] = field(default_factory=list)
     next: Optional[str] = None
 
     _NESTED: ClassVar[Mapping[str, Any]] = {"ticket_figures": PerpTicket, "fees": PerpFeeRates}
@@ -5734,14 +5823,18 @@ class PerpAgentConfig(Model):
     break_even: Optional[bool] = None
     trail: Optional[bool] = None
     trail_fraction: Optional[float] = None
+    #: The custom rule set the agent runs (`None` without rules). Rules are
+    #: switched off for accounts until Ponk turns them on.
+    rules: Optional[Dict[str, Any]] = None
 
 
 @dataclass
 class PerpSolFunding(Model):
     """The limits in force for funding the agent from a Solana wallet, in
     dollars. Present only where it is switched on, for a live mainnet agent.
-    The deposit itself is signed by the owner's Solana wallet in the app; a
-    key never reaches those routes."""
+    The deposit is signed by the owner's own Solana wallet: an API key never
+    reaches those routes, a wallet session does
+    (`perp_sol_fund_prepare`, `perp_sol_fund_submit`, `perp_sol_fundings`)."""
 
     _CAMEL: ClassVar[bool] = True
 
@@ -5878,7 +5971,9 @@ class PerpFundingPayment(Model):
 @dataclass
 class PerpFeeLeg(Model):
     """One Ponk fee transfer: `kind` (`activation`, `performance`, `exit`),
-    `recipient` (`treasury`, `referrer`) and `status`."""
+    `recipient` (`treasury`, `referrer`) and `status`. A fee Hyperliquid
+    would refuse is never sent: it stays `pending` until it can go, and it
+    never holds up the owner's withdrawal or the agent's entry."""
 
     _CAMEL: ClassVar[bool] = True
 
@@ -5890,8 +5985,36 @@ class PerpFeeLeg(Model):
 
 
 @dataclass
+class PerpSolPayout(Model):
+    """A withdrawal paid as USDC to the owner's Solana wallet through Circle.
+
+    `status` is `sent`, `burned`, `attested` or `delivered` (once the USDC
+    is minted into `usdc_account`, read from the Solana side), `amount_usd` what left
+    Hyperliquid and `minted_usd` what arrived (`None` until it did),
+    `burn_tx` and `mint_tx` the two legs. `outcome_unknown` is true while a
+    payout is overdue and not delivered: read it again rather than retry,
+    nothing is ever sent twice.
+    """
+
+    _CAMEL: ClassVar[bool] = True
+
+    withdrawal_id: Optional[str] = None
+    wallet: Optional[str] = None
+    usdc_account: Optional[str] = None
+    amount_usd: Optional[str] = None
+    minted_usd: Optional[str] = None
+    status: Optional[str] = None
+    outcome_unknown: Optional[bool] = None
+    burn_tx: Optional[str] = None
+    mint_tx: Optional[str] = None
+    sentence: Optional[str] = None
+    created_at: Optional[str] = None
+
+
+@dataclass
 class PerpWithdrawal(Model):
-    """One withdrawal to the address proven in the agent's authorization."""
+    """One withdrawal to the address proven in the agent's authorization.
+    `solana_payout` is set when it was paid to the owner's Solana wallet."""
 
     _CAMEL: ClassVar[bool] = True
 
@@ -5901,6 +6024,9 @@ class PerpWithdrawal(Model):
     destination: Optional[str] = None
     sentence: Optional[str] = None
     at: Optional[str] = None
+    solana_payout: Optional[PerpSolPayout] = None
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {"solana_payout": PerpSolPayout}
 
 
 @dataclass
@@ -6266,3 +6392,315 @@ class PerpFleetStop(CopilotFleetSummary):
 
 
 CopilotFleet._NESTED = dict(CopilotFleet._NESTED, perp=PerpFleet)
+
+
+# --------------------------------------------------------------------------
+# 0.21.0
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class ExitFeeQuote(Model):
+    """`exit_fee(agent_id)`: what an exit or a withdrawal of this agent is
+    charged, shown before the owner confirms.
+
+    `applies` is whether a withdrawal made now pays the exit fee; `fee_bps`
+    the rate in basis points of what is withdrawn (0 when the fee is
+    switched off). `ponk_tier` is the owner's $PONK holder tier (`none`,
+    `1m` at 10% off, `5m` at 20% off) and `holds_ponk` whether it is any
+    tier. An agent that never opened a position (`deployed` false) pays
+    nothing, and an approval signed before the fee existed
+    (`mandate_covers` false) pays nothing until it is renewed. `statement`
+    is the sentence for a confirm dialog.
+    """
+
+    applies: Optional[bool] = None
+    fee_bps: Optional[int] = None
+    holds_ponk: Optional[bool] = None
+    ponk_tier: Optional[str] = None
+    deployed: Optional[bool] = None
+    mandate_covers: Optional[bool] = None
+    statement: Optional[str] = None
+
+
+@dataclass
+class PositionCloseCard(Model):
+    """`position_close_card(signature)`: the closing card of a position the
+    owner closed from their own wallet, keyed by the close transaction.
+
+    `pnl_usd` is the realized P&L stored when the close was reported (the
+    value at the last read before signing, less the cost basis),
+    `capital_usd` what it is measured on and `pnl_pct` the percent of it.
+    `fees_usd` and `il_usd` are not separable per position and stay `None`.
+    """
+
+    signature: Optional[str] = None
+    dex: Optional[str] = None
+    position_address: Optional[str] = None
+    pool_address: Optional[str] = None
+    pnl_usd: Optional[float] = None
+    pnl_pct: Optional[float] = None
+    capital_usd: Optional[float] = None
+    value_usd: Optional[float] = None
+    fees_usd: Optional[float] = None
+    il_usd: Optional[float] = None
+    closed_at: Optional[str] = None
+
+
+@dataclass
+class PerpSolFundingQuote(Model):
+    """`perp_sol_fund_prepare(...)`: one UNSIGNED Solana transaction that
+    deposits SOL or USDC into the agent's own Hyperliquid account as USDC,
+    through Relay, simulated against live state before it is returned.
+
+    `transaction` is base64 for the owner's Solana wallet to sign (sign
+    only, do not send: `perp_sol_fund_submit` sends it once). `amount_usd`
+    is what is paid in, `arrives_usd` what Relay quoted to arrive and
+    `at_least_usd` its slippage floor, `relay_fee_usd` Relay's own fee,
+    `network_fee_sol` the Solana fee. A refund goes back to `refund_to`.
+    The prepared deposit expires at `expires_at`.
+    """
+
+    _CAMEL: ClassVar[bool] = True
+
+    funding_id: Optional[str] = None
+    transaction: Optional[str] = None
+    asset: Optional[str] = None
+    amount: Optional[str] = None
+    amount_usd: Optional[str] = None
+    arrives_usd: Optional[str] = None
+    at_least_usd: Optional[str] = None
+    relay_fee_usd: Optional[str] = None
+    time_estimate_secs: Optional[int] = None
+    route: Optional[str] = None
+    network_fee_sol: Optional[str] = None
+    refund_to: Optional[str] = None
+    relay_request_id: Optional[str] = None
+    slippage_bps: Optional[int] = None
+    agent_account: Optional[str] = None
+    expires_at: Optional[str] = None
+    simulated: Optional[bool] = None
+
+
+@dataclass
+class PerpSolFundingSent(Model):
+    """`perp_sol_fund_submit(...)`: `status` is `submitted`, or `unknown`
+    when the send answered with an error and the chain decides. Never sent
+    twice: read `perp_sol_fundings` rather than submit again."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    funding_id: Optional[str] = None
+    status: Optional[str] = None
+    signature: Optional[str] = None
+    sentence: Optional[str] = None
+
+
+@dataclass
+class PerpSolDeposit(Model):
+    """One deposit from a Solana wallet, newest first. `status` is
+    `prepared`, `submitted`, `landed`, `delivered`, `refunded` (Relay
+    refunds to the same Solana wallet), `failed`, `expired`, `unknown` or
+    `relay_unknown`; `outcome_unknown` is true for the last two, while the
+    chain or Relay has not said which. `links` holds where each leg can be
+    checked (`solana`, `relay`, `delivery`, `refund`)."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    id: Optional[str] = None
+    asset: Optional[str] = None
+    amount: Optional[str] = None
+    arrives_usd: Optional[str] = None
+    at_least_usd: Optional[str] = None
+    status: Optional[str] = None
+    sentence: Optional[str] = None
+    signature: Optional[str] = None
+    relay_request_id: Optional[str] = None
+    destination_tx: Optional[str] = None
+    wallet: Optional[str] = None
+    outcome_unknown: Optional[bool] = None
+    links: Optional[Dict[str, Any]] = None
+    created_at: Optional[str] = None
+
+
+@dataclass
+class PerpRules(Model):
+    """`perp_agent_rules(id)`: the agent's custom rule set (`None` without
+    rules), whether rules can be set on it (`enabled`: false while rules are
+    switched off, or on a hedge), its `direction` and its largest position
+    (`max_position_usd`, capital times leverage), which an `open` or `add`
+    rule's `size_usd` may not pass."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    enabled: Optional[bool] = None
+    rules: Optional[Dict[str, Any]] = None
+    direction: Optional[str] = None
+    max_position_usd: Optional[float] = None
+
+
+@dataclass
+class RulesSaved(Model):
+    """A rule set saved (`rules` as normalised, `None` when removed) and
+    what it warns about."""
+
+    ok: Optional[bool] = None
+    rules: Optional[Dict[str, Any]] = None
+    warnings: List[str] = field(default_factory=list)
+
+
+@dataclass
+class RulesCheck(Model):
+    """`validate_custom_rules(...)`: the rule set checked exactly as create
+    and update check it, creating nothing. A refused set raises
+    `PonkBadRequestError` naming the field."""
+
+    ok: Optional[bool] = None
+    config: Optional[Dict[str, Any]] = None
+    warnings: List[str] = field(default_factory=list)
+
+
+@dataclass
+class OrderRuleLink(Model):
+    """One link a rule prepared: the `/orders/sign` page that signs exactly
+    the orders the rule named, in the owner's own wallet, until
+    `expires_at`."""
+
+    id: Optional[str] = None
+    fired_at: Optional[str] = None
+    expires_at: Optional[str] = None
+    sign_url: Optional[str] = None
+    reason: Optional[str] = None
+
+
+@dataclass
+class OrderRule(Model):
+    """One Jupiter order rule. When its condition holds the server PREPARES
+    the orders and notifies the owner with a link to sign them; it never
+    places an order itself. `status` is `active`, `paused` or `done`
+    (`fires` reached the config's `max_fires`); `armed` is whether the
+    condition was false at some read since the last fire. `links` are its
+    last 5 prepared links."""
+
+    id: Optional[str] = None
+    name: Optional[str] = None
+    wallet: Optional[str] = None
+    status: Optional[str] = None
+    config: Optional[Dict[str, Any]] = None
+    fires: Optional[int] = None
+    armed: Optional[bool] = None
+    last_fired_at: Optional[str] = None
+    last_checked_at: Optional[str] = None
+    last_reason: Optional[str] = None
+    created_at: Optional[str] = None
+    links: List[OrderRuleLink] = field(default_factory=list)
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {"links": (OrderRuleLink,)}
+
+
+@dataclass
+class OrderRules(Model):
+    """`order_rules()`: the account's order rules."""
+
+    enabled: Optional[bool] = None
+    rules: List[OrderRule] = field(default_factory=list)
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {"rules": (OrderRule,)}
+
+
+@dataclass
+class HedgePreview(Model):
+    """`hedge_preview(...)`: what a hedge on this pool or LP agent would
+    open now, creating nothing.
+
+    `eligible` false carries `why`. Otherwise `coin` is the Hyperliquid
+    market and `token` the volatile token it shorts, `hedge_size` the short
+    in the market's units (a decimal string) and `hedge_usd` its notional at
+    `mark_px`, `margin_needed_usd` and `capital_usd` what the hedge account
+    needs, `below_minimum` whether the short is under Hyperliquid's smallest
+    order. `basis` says what the size was read from (`position`, `deposit`
+    or `none`). `funding_hourly` is Hyperliquid's hourly rate, never an APR;
+    `funding_for_short` is `cost`, `income` or `none`.
+    """
+
+    _CAMEL: ClassVar[bool] = True
+
+    eligible: Optional[bool] = None
+    why: Optional[str] = None
+    coin: Optional[str] = None
+    token: Optional[str] = None
+    mark_px: Optional[float] = None
+    funding_hourly: Optional[float] = None
+    funding_for_short: Optional[str] = None
+    basis: Optional[str] = None
+    hedge_size: Optional[str] = None
+    hedge_usd: Optional[float] = None
+    margin_needed_usd: Optional[float] = None
+    capital_usd: Optional[float] = None
+    below_minimum: Optional[bool] = None
+
+
+@dataclass
+class HedgeLink(Model):
+    """The link between an LP agent and the Perpetuals agent that hedges it.
+    `ratio`, `band_pct` and `min_change_usd` are decimal strings."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    lp_agent_id: Optional[str] = None
+    perp_agent_id: Optional[str] = None
+    coin: Optional[str] = None
+    volatile_token: Optional[str] = None
+    coin_unit: Optional[int] = None
+    ratio: Optional[str] = None
+    leverage: Optional[int] = None
+    band_pct: Optional[str] = None
+    min_change_usd: Optional[str] = None
+    cooldown_secs: Optional[int] = None
+    practice: Optional[bool] = None
+    enabled: Optional[bool] = None
+
+
+@dataclass
+class HedgeSet(Model):
+    """`set_hedge(...)` and `hedge_off(...)`: the link, whether this call
+    made the hedge's Perpetuals agent (`created`), what its account is
+    funded with (`capital_usd`), `next` or `sentence`."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    hedge: Optional[HedgeLink] = None
+    created: Optional[bool] = None
+    capital_usd: Optional[float] = None
+    next: Optional[str] = None
+    sentence: Optional[str] = None
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {"hedge": HedgeLink}
+
+
+@dataclass
+class Hedge(Model):
+    """`hedge(agent_id)`: the hedge as it stands. `exposure` is the
+    volatile tokens the LP position holds (`volatileTokens`, `lpOpen`,
+    `readAt`, `why`), `target_size` the short the hedge aims for,
+    `hedge_size` the short it holds, `net_exposure_tokens` and
+    `net_exposure_usd` what is left unhedged, `result` the hedge's own
+    P&L (`hedgePnlUsd`) and funding (`fundingUsd`). `account` is the hedge
+    agent's Hyperliquid account; `decision` its newest decision."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    hedge: Optional[HedgeLink] = None
+    exposure: Optional[Dict[str, Any]] = None
+    target_size: Optional[str] = None
+    hedge_size: Optional[str] = None
+    net_exposure_tokens: Optional[str] = None
+    net_exposure_usd: Optional[float] = None
+    result: Optional[Dict[str, Any]] = None
+    perp_status: Optional[str] = None
+    account: Optional[PerpAccount] = None
+    mark_px: Optional[float] = None
+    funding_hourly: Optional[float] = None
+    decision: Optional[Dict[str, Any]] = None
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {"hedge": HedgeLink, "account": PerpAccount}

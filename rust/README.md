@@ -325,8 +325,9 @@ was created. `perp_say_confirmed(text, typed)` sends what the user typed at
 any leverage.
 
 `perp_agent(id).sol_funding` is set when the agent can be funded from a
-Solana wallet (signed in the app; a key never reaches it), and an exit's
-`solana_payout` names the Solana wallet a Solana-payout agent pays.
+Solana wallet (below), and an exit's `solana_payout` names the Solana wallet
+a Solana-payout agent pays. A close, a stop move or an exit wakes the agent
+to act at once rather than at its next scheduled check.
 `delete_agent(id)` on a Perpetuals agent is refused (409) while its
 Hyperliquid account holds a position or $0.01 or more, or a withdrawal is on
 its way: exit first. A practice agent always deletes.
@@ -375,8 +376,50 @@ authorization, which sets the address its withdrawals go to.
 
 `pause_agent` and `resume_agent` work on a Perpetuals agent: paused, it opens
 nothing new and its resting stop and Liquidation Guard keep running.
-Authorizing the agent and funding its Hyperliquid account are wallet
-signatures in the app and have no method here.
+Authorizing the agent is a wallet signature in the app and has no method
+here.
+
+### Funding from a Solana wallet and Solana payouts
+
+Where `sol_funding` is set, the owner's Solana wallet can fund a live mainnet
+agent with SOL or USDC, arriving as USDC on its Hyperliquid account through
+Relay. These are WALLET SESSION routes: each method takes the owner's session
+token as `session` and never sends the client's API key there, because the
+deposit is the owner's own signature.
+
+```rust
+let q = ponk.perp_sol_fund_prepare(&session, &id, "SOL", "2.5").await?;
+// q.transaction: base64, already simulated. Sign it in the wallet, do not send.
+let sent = ponk.perp_sol_fund_submit(&session, &id, q.funding_id.as_deref().unwrap_or_default(), &signed_b64).await?;
+for d in ponk.perp_sol_fundings(&session, &id).await? {
+    println!("{:?} {:?}", d.status, d.sentence);
+}
+for p in ponk.perp_sol_payouts(&session, &id).await? {
+    println!("{:?} {:?} {:?}", p.amount_usd, p.status, p.mint_tx);
+}
+```
+
+A `submit` answered `unknown` is read again, never sent twice. Each ledger
+withdrawal carries its `solana_payout` (`sent`, `burned`, `attested`,
+`delivered`, with `mint_tx` once delivered).
+
+### Custom rules (switched off for accounts)
+
+Built and switched off: these routes answer 404 until Ponk turns custom rules
+on. `PerpTrade::rules(json)` runs an agent on a rule set (its `direction` may
+then be `both`), `perp_agent_rules` and `set_perp_agent_rules` read and
+replace one, `validate_custom_rules` checks one creating nothing, and the
+Jupiter order rules (`order_rules`, `create_order_rule`, `update_order_rule`,
+`delete_order_rule`) prepare orders and send the owner a link to sign, never
+placing one. Every rule action goes through the signed mandate, the risk
+checks and Liquidation Guard, and a stop only ever tightens.
+
+### The hedged LP agent (not enabled for accounts yet)
+
+An LP agent with a linked Perpetuals agent that shorts its volatile token on
+Hyperliquid. Built and switched off: `hedge_preview(&HedgePreviewRequest)`,
+`hedge`, `set_hedge(id, &HedgeSettings)` and `hedge_off` answer 404 until
+Ponk turns it on.
 
 ## Chains on the boards and trackers
 
@@ -477,6 +520,14 @@ key can move your funds home. It cannot move them anywhere else.
 | `perp_parse(text)` | `POST /public/perp/parse` | nothing |
 | `perp_agents()` / `perp_agent(id)` | `GET /v1/perp-agents`, `/{id}` | `read` |
 | `perp_agent_balances(id)` / `perp_agent_ledger(id)` / `perp_agent_decisions(id)` / `perp_agent_exit_card(id)` | `GET /v1/perp-agents/{id}/balances`, `/ledger`, `/decisions`, `/exit-card` | `read` |
+| `perp_agent_rules(id)` / `set_perp_agent_rules(id, Option<&rules>)` | `GET`/`PUT /v1/perp-agents/{id}/rules` (switched off for accounts: 404) | `read` / `trade` |
+| `validate_custom_rules(target, &config, direction, max_position_usd)` | `POST /v1/custom-rules/validate` | `read` |
+| `order_rules()` / `create_order_rule(name, &config)` / `update_order_rule(id, name, config, status)` / `delete_order_rule(id)` | `/v1/order-rules` (switched off for accounts: 404) | `read` / `trade` |
+| `hedge_preview(&HedgePreviewRequest)` / `hedge(id)` / `set_hedge(id, &HedgeSettings)` / `hedge_off(id)` | `/v1/agents/hedge/preview`, `/v1/agents/{id}/hedge` (not enabled for accounts yet: 404) | `read` / `trade` |
+| `perp_sol_fund_prepare(session, id, asset, amount)` / `perp_sol_fund_submit(session, id, funding_id, signed_tx)` | `POST /perp-agents/{id}/fund/solana/prepare`, `/submit` | wallet session |
+| `perp_sol_fundings(session, id)` / `perp_sol_payouts(session, id)` | `GET /perp-agents/{id}/fund/solana`, `/payouts/solana` | wallet session |
+| `exit_fee(session, id)` / `agent_exit_card(session, id)` | `GET /agents/{id}/exit-fee`, `/exit-card` | wallet session |
+| `position_close_card(session, signature)` | `GET /positions/close-card/{signature}` | wallet session |
 | `preview_perp_agent(&PerpTrade)` | `POST /v1/perp-agents/preview` | `read` |
 | `create_perp_agent(&PerpTrade)` | `POST /v1/perp-agents` | `trade` |
 | `perp_say(text, confirm)`, `perp_say_confirmed(text, name)` | `POST /v1/perp-agents/say` | `trade` |
@@ -759,6 +810,13 @@ println!("api agents {:?}%", perks.api_agent_fee.and_then(|f| f.effective_percen
 
 `Agent::managed_fee_bps` is the rate that specific agent's skim actually
 charges, before any $PONK holder discount.
+
+Two $PONK holder tiers, which do not stack: 1,000,000 PONK takes 10% off
+every agent fee, 5,000,000 PONK takes 20% off. `PonkPerks` carries the
+wallet's `tier` (`none`, `1m`, `5m`), `next_tier` with the PONK still needed,
+every tier, and each fee's rate per tier (`FeeRates::tiers`,
+`FeeRates::rate_for("5m")`). `exit_fee(session, id)` states an LP agent's
+exit rate with the owner's tier.
 
 ## Examples
 

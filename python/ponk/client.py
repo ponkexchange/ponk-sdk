@@ -120,6 +120,23 @@ from ._version import __version__
 from .errors import PonkError, PonkTransportError, error_from_response
 from . import evm as _evm
 from . import perpetuals as _perp
+from .models import (  # 0.21.0
+    ExitFeeQuote,
+    ExitSnapshot,
+    Hedge,
+    HedgePreview,
+    HedgeSet,
+    OrderRule,
+    OrderRules,
+    PerpRules,
+    PerpSolDeposit,
+    PerpSolFundingQuote,
+    PerpSolFundingSent,
+    PerpSolPayout,
+    PositionCloseCard,
+    RulesCheck,
+    RulesSaved,
+)
 from .models import (  # 0.18.0, Perpetuals
     PerpAccount,
     PerpAgent,
@@ -383,6 +400,7 @@ class PonkClient:
         allow_statuses: tuple = (),
         headers: Optional[Mapping[str, str]] = None,
         session_only: bool = False,
+        wallet_session: bool = False,
     ) -> Any:
         url = self.base_url + path
         if params:
@@ -396,7 +414,19 @@ class PonkClient:
         if body is not None:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        if session_only:
+        if wallet_session:
+            # The app routes a wallet session reaches and an API key never
+            # does (the server refuses a key there): this client's
+            # session_token only, the key is never sent.
+            if not self.session_token:
+                raise PonkError(
+                    "{0} {1} needs a wallet session, which an API key never "
+                    "replaces: construct the client with session_token= (from "
+                    "POST /auth/nonce then /auth/verify). Nothing was "
+                    "sent.".format(method, path)
+                )
+            headers["Authorization"] = "Bearer " + self.session_token
+        elif session_only:
             # The copilot routes: a wallet session when this client holds one,
             # otherwise the API key (read scope plans, trade scope starts).
             credential = self.session_token or self.api_key
@@ -2846,6 +2876,7 @@ class PonkClient:
         break_even: Optional[bool] = None,
         trail: Optional[bool] = None,
         trail_fraction: Optional[float] = None,
+        rules: Optional[Mapping[str, Any]] = None,
     ) -> PerpPreview:
         """`POST /v1/perp-agents/preview`. Every create gate on live prices,
         creating nothing.
@@ -2865,7 +2896,8 @@ class PonkClient:
         `needs_confirmation` here rather than guessing from the leverage.
         `ok` false carries the sentence the gates refused it with (a stop
         at or past the liquidation price is refused, naming a stop that
-        would work).
+        would work). With `rules` the preview echoes the set normalised
+        (`rules`) and what it warns about (`rule_warnings`).
         """
         return PerpPreview.from_dict(
             self._request(
@@ -2884,6 +2916,7 @@ class PonkClient:
                     break_even,
                     trail,
                     trail_fraction,
+                    rules,
                 ),
             )
         )
@@ -2903,6 +2936,7 @@ class PonkClient:
         break_even: Optional[bool] = None,
         trail: Optional[bool] = None,
         trail_fraction: Optional[float] = None,
+        rules: Optional[Mapping[str, Any]] = None,
     ) -> PerpCreated:
         """`POST /v1/perp-agents`. Create a typed trade as a Perpetuals agent.
 
@@ -2949,6 +2983,12 @@ class PonkClient:
         its owner authorizes it in the app with their wallet and funds its
         Hyperliquid account (`next` says so). `practice=True` needs neither:
         live mainnet prices, a practice balance, nothing sent.
+
+        `rules` is an optional custom rule set (see `set_perp_agent_rules`);
+        with one, `direction` may be `both` and each `open` rule names its
+        side. Custom rules are switched off for accounts until Ponk turns
+        them on: until then a body with `rules` is refused and nothing is
+        created.
         """
         return PerpCreated.from_dict(
             self._request(
@@ -2967,6 +3007,7 @@ class PonkClient:
                     break_even,
                     trail,
                     trail_fraction,
+                    rules,
                 ),
             )
         )
@@ -3004,8 +3045,9 @@ class PonkClient:
         on the agent's Hyperliquid account and it opens nothing new.
 
         `confirm` must be True, or `ValueError` is raised and nothing is sent.
-        Recorded as a request the agent carries out on its next ticks; it
-        replaces a pending stop tightening. Needs a `trade` key.
+        Recorded as a request, and the agent is woken to carry it out at
+        once rather than at its next scheduled check; it replaces a pending
+        stop tightening. Needs a `trade` key.
         """
         _confirmed(confirm, "close the position")
         return PerpOwnerAnswer.from_dict(
@@ -3048,7 +3090,8 @@ class PonkClient:
 
         `stop_pct` is a percent from the mark, more than 0 and under 90 (2
         for 2%). A stop that is not tighter than the one resting is left
-        where it is and the decision feed says so. Needs a `trade` key.
+        where it is and the decision feed says so. The agent is woken to
+        move it at once. Needs a `trade` key.
         """
         return PerpOwnerAnswer.from_dict(
             self._request(
@@ -3063,7 +3106,8 @@ class PonkClient:
 
         MOVES REAL FUNDS. `confirm` must be True, or `ValueError` is raised
         and nothing is sent. The agent is paused first (its stop and
-        Liquidation Guard keep running), then over its next ticks it closes
+        Liquidation Guard keep running) and woken at once; over its next
+        ticks it closes
         what is open, settles, takes the exit fee only if it ever traded,
         and withdraws the rest to the withdrawal address proven in its
         authorization (`destination`), or as USDC to the owner's Solana
@@ -3080,6 +3124,340 @@ class PonkClient:
                 "/v1/perp-agents/{0}/exit".format(_seg(agent_id)),
                 body={"confirm": True},
                 timeout=self.fund_timeout,
+            )
+        )
+
+    # -- 0.21.0: Solana funding and payouts, rules, cards, the hedge --------
+
+    def perp_sol_fund_prepare(
+        self, agent_id: str, *, asset: str, amount: Union[str, float, int]
+    ) -> PerpSolFundingQuote:
+        """`POST /perp-agents/{id}/fund/solana/prepare`. One UNSIGNED Solana
+        transaction that deposits `asset` (`SOL` or `USDC`) into the agent's
+        own Hyperliquid account as USDC, through Relay.
+
+        `amount` is in the asset, as typed (`"2.5"`). The server refuses,
+        before anything is signed, what it can know will fail: the wallet's
+        balance (0.01 SOL stays for fees), an agent that is exiting or whose
+        authorization lapsed, a practice or testnet agent, another deposit
+        in flight, and the limits in `perp_agent(id).sol_funding`. The
+        transaction is simulated against live state before it is returned.
+        Sign it with the owner's Solana wallet WITHOUT sending it, then call
+        `perp_sol_fund_submit`.
+
+        A WALLET SESSION ROUTE: needs `session_token=`, never an API key,
+        because the deposit is the owner's own signature. Answers 404 where
+        funding from Solana is switched off.
+        """
+        return PerpSolFundingQuote.from_dict(
+            self._request(
+                "POST",
+                "/perp-agents/{0}/fund/solana/prepare".format(_seg(agent_id)),
+                body={"asset": asset, "amount": str(amount)},
+                wallet_session=True,
+            )
+        )
+
+    def perp_sol_fund_submit(
+        self, agent_id: str, *, funding_id: str, signed_transaction: str
+    ) -> PerpSolFundingSent:
+        """`POST /perp-agents/{id}/fund/solana/submit`. Send the deposit the
+        owner's wallet signed, once.
+
+        `signed_transaction` is the signed transaction, base64. It must carry
+        the prepared instructions unchanged and in order, with the owner's
+        signature (a wallet may add its own compute budget or assertions).
+        A second submit of the same deposit is refused. `status` `unknown`
+        means the send answered with an error and the chain decides: read
+        `perp_sol_fundings`, never submit again. Needs `session_token=`.
+        """
+        return PerpSolFundingSent.from_dict(
+            self._request(
+                "POST",
+                "/perp-agents/{0}/fund/solana/submit".format(_seg(agent_id)),
+                body={"fundingId": funding_id, "signedTransaction": signed_transaction},
+                wallet_session=True,
+                timeout=self.fund_timeout,
+            )
+        )
+
+    def perp_sol_fundings(self, agent_id: str) -> List[PerpSolDeposit]:
+        """`GET /perp-agents/{id}/fund/solana`. Every deposit from a Solana
+        wallet into this agent, unsettled ones read first, each with its
+        status, sentence and links. Needs `session_token=`."""
+        return PerpSolDeposit.from_list(
+            self._request(
+                "GET",
+                "/perp-agents/{0}/fund/solana".format(_seg(agent_id)),
+                wallet_session=True,
+            )
+        )
+
+    def perp_sol_payouts(self, agent_id: str) -> List[PerpSolPayout]:
+        """`GET /perp-agents/{id}/payouts/solana`. Every withdrawal this
+        agent paid as USDC to the owner's Solana wallet through Circle, with
+        its delivery read from the Solana side (`mint_tx` once delivered).
+        The same payout is on its withdrawal in `perp_agent_ledger`
+        (`solana_payout`). Needs `session_token=`."""
+        return PerpSolPayout.from_list(
+            self._request(
+                "GET",
+                "/perp-agents/{0}/payouts/solana".format(_seg(agent_id)),
+                wallet_session=True,
+            )
+        )
+
+    def perp_agent_rules(self, agent_id: str) -> PerpRules:
+        """`GET /v1/perp-agents/{id}/rules`. The agent's custom rule set,
+        whether rules can be set on it, its direction and largest position.
+
+        Custom rules for Perpetuals agents are switched off for accounts
+        until Ponk turns them on; `enabled` says so."""
+        return PerpRules.from_dict(
+            self._request("GET", "/v1/perp-agents/{0}/rules".format(_seg(agent_id)))
+        )
+
+    def set_perp_agent_rules(
+        self, agent_id: str, rules: Optional[Mapping[str, Any]]
+    ) -> RulesSaved:
+        """`PUT /v1/perp-agents/{id}/rules`. Set the agent's custom rule set,
+        or remove it with `None`.
+
+        A rule set is `{"rules": [...], "guards": {...}}`: 1 to 12 rules,
+        each `{"if": {"all" | "any": [1 to 6 leaves]}, "then": action}`,
+        first match wins, an absent metric is false. A leaf is
+        `{"metric", "op", "value"}` with `op` one of `gt`, `gte`, `lt`,
+        `lte`, `eq`; metrics are `mark_price`, `move_1h_pct`, `move_4h_pct`,
+        `move_24h_pct`, `funding_hourly_bps`, `realized_vol_bps`,
+        `upnl_usd`, `roi_pct`, `position` (`flat`, `long`, `short`, `eq`
+        only), `position_age_secs`, `hour_utc` and
+        `secs_since_last_action`. Actions are `open` (`side`, `size_usd`),
+        `add` (`size_usd`), `reduce` (`fraction` 0.1 to 0.9), `close`,
+        `tighten_stop` (`stop_pct`) and `pause`. `guards` holds
+        `cooldown_secs` (60 or more, default 900) and `max_actions_per_day`
+        (1 to 48, default 12). Every action goes through the signed mandate,
+        the risk checks and Liquidation Guard; a stop only ever tightens.
+
+        A new config version, everything else copied; the agent is woken.
+        A hedge takes no rules, and an agent trading `both` sides keeps at
+        least one `open` rule. Needs a `trade` key. Answers 404 while rules
+        are switched off for accounts.
+        """
+        return RulesSaved.from_dict(
+            self._request(
+                "PUT",
+                "/v1/perp-agents/{0}/rules".format(_seg(agent_id)),
+                body={"rules": dict(rules) if rules is not None else None},
+            )
+        )
+
+    def validate_custom_rules(
+        self,
+        target: str,
+        config: Mapping[str, Any],
+        *,
+        direction: Optional[str] = None,
+        max_position_usd: Optional[float] = None,
+    ) -> RulesCheck:
+        """`POST /v1/custom-rules/validate`. A rule set checked exactly as
+        create and update check it, creating nothing.
+
+        `target` is `perps` (a Perpetuals rule set, checked against
+        `direction`, default `both`, and `max_position_usd` when given) or
+        `orders` (an order rule's config, checked against the key's own
+        wallet). A refused set raises `PonkBadRequestError` naming the
+        field. Answers 404 for a target that is switched off.
+        """
+        if target not in _perp.RULE_TARGETS:
+            raise ValueError("target is perps or orders")
+        body: Dict[str, Any] = {"target": target, "config": dict(config)}
+        if direction is not None:
+            body["direction"] = direction
+        if max_position_usd is not None:
+            body["maxPositionUsd"] = max_position_usd
+        return RulesCheck.from_dict(self._request("POST", "/v1/custom-rules/validate", body=body))
+
+    def order_rules(self) -> OrderRules:
+        """`GET /v1/order-rules`. The account's Jupiter order rules, each
+        with its last 5 prepared links.
+
+        An order rule never places an order: when its condition holds the
+        server prepares the orders it names and notifies the owner with a
+        link that signs exactly those, in their own wallet, before it
+        expires. Switched off for accounts until Ponk turns it on (404)."""
+        return OrderRules.from_dict(self._request("GET", "/v1/order-rules"))
+
+    def create_order_rule(self, name: str, config: Mapping[str, Any]) -> OrderRule:
+        """`POST /v1/order-rules`. A new order rule: `name` (1 to 80
+        characters) and `config`, `{"watch": mint, "if": {...}, "then":
+        {"action": "place", "orders": [...]} | {"action": "cancel", ...},
+        "guards": {"cooldown_secs", "max_fires", "link_ttl_secs"}}`. The
+        metrics on the watched mint are `price_usd`, `change_5m_pct`,
+        `change_1h_pct`, `change_24h_pct`, `mcap_usd` and `hour_utc`; the
+        orders take the shapes `plan_orders` takes. The wallet is the key's
+        own. Needs a `trade` key."""
+        return OrderRule.from_dict(
+            self._request("POST", "/v1/order-rules", body={"name": name, "config": dict(config)})
+        )
+
+    def update_order_rule(
+        self,
+        rule_id: str,
+        *,
+        name: Optional[str] = None,
+        config: Optional[Mapping[str, Any]] = None,
+        status: Optional[str] = None,
+    ) -> OrderRule:
+        """`PUT /v1/order-rules/{id}`. Rename it, replace its config, or set
+        `status` to `active` or `paused`. Needs a `trade` key."""
+        if status is not None and status not in ("active", "paused"):
+            raise ValueError("status is active or paused")
+        body: Dict[str, Any] = {}
+        if name is not None:
+            body["name"] = name
+        if config is not None:
+            body["config"] = dict(config)
+        if status is not None:
+            body["status"] = status
+        return OrderRule.from_dict(
+            self._request("PUT", "/v1/order-rules/{0}".format(_seg(rule_id)), body=body)
+        )
+
+    def delete_order_rule(self, rule_id: str) -> Dict[str, Any]:
+        """`DELETE /v1/order-rules/{id}`. Needs a `trade` key."""
+        return self._request("DELETE", "/v1/order-rules/{0}".format(_seg(rule_id)))
+
+    def hedge_preview(
+        self,
+        *,
+        lp_agent_id: Optional[str] = None,
+        chain: Optional[str] = None,
+        dex: Optional[str] = None,
+        pool_address: Optional[str] = None,
+        capital_usd: Optional[float] = None,
+        deposit_x: Optional[float] = None,
+        deposit_y: Optional[float] = None,
+        volatile_share: Optional[float] = None,
+        ratio: Optional[float] = None,
+        leverage: Optional[int] = None,
+        practice: Optional[bool] = None,
+    ) -> HedgePreview:
+        """`POST /v1/agents/hedge/preview`. NOT ENABLED FOR ACCOUNTS YET: the
+        hedged LP agent is built and switched off, and every hedge route
+        answers 404 (`PonkNotFoundError`) until Ponk turns it on.
+
+        What a short of the LP's volatile token on Hyperliquid would open
+        now, for an existing LP agent (`lp_agent_id`) or a pool
+        (`chain`, `dex`, `pool_address`, with `capital_usd` or the planned
+        `deposit_x` and `deposit_y`). Offered on Meteora DLMM, Orca and
+        Raydium pools and on EVM pools. Creates nothing.
+        """
+        body: Dict[str, Any] = {}
+        for key, value in (
+            ("lpAgentId", lp_agent_id),
+            ("chain", chain),
+            ("dex", dex),
+            ("poolAddress", pool_address),
+            ("capitalUsd", capital_usd),
+            ("depositX", deposit_x),
+            ("depositY", deposit_y),
+            ("volatileShare", volatile_share),
+            ("ratio", ratio),
+            ("leverage", leverage),
+            ("practice", practice),
+        ):
+            if value is not None:
+                body[key] = value
+        return HedgePreview.from_dict(self._request("POST", "/v1/agents/hedge/preview", body=body))
+
+    def hedge(self, agent_id: str) -> Hedge:
+        """`GET /v1/agents/{id}/hedge`. NOT ENABLED FOR ACCOUNTS YET (404
+        until Ponk turns the hedged LP agent on). The LP agent's hedge: the
+        link, the exposure, the target, what is left unhedged and the
+        hedge's own result."""
+        return Hedge.from_dict(self._request("GET", "/v1/agents/{0}/hedge".format(_seg(agent_id))))
+
+    def set_hedge(
+        self,
+        agent_id: str,
+        *,
+        enabled: Optional[bool] = None,
+        ratio: Optional[float] = None,
+        leverage: Optional[int] = None,
+        band_pct: Optional[float] = None,
+        min_change_usd: Optional[float] = None,
+        cooldown_secs: Optional[int] = None,
+        practice: Optional[bool] = None,
+        capital_usd: Optional[float] = None,
+    ) -> HedgeSet:
+        """`PUT /v1/agents/{id}/hedge`. NOT ENABLED FOR ACCOUNTS YET (404
+        until Ponk turns the hedged LP agent on).
+
+        Turns the LP agent's hedge on, which creates its Perpetuals agent
+        (`created`), or changes its settings. `band_pct` is percent of the
+        target, 2 to 50; `practice` defaults on. Leverage and practice are
+        set when the hedge is made. No money moves here: the hedge agent is
+        authorized and funded like any Perpetuals agent. Needs a `trade`
+        key.
+        """
+        body: Dict[str, Any] = {}
+        for key, value in (
+            ("enabled", enabled),
+            ("ratio", ratio),
+            ("leverage", leverage),
+            ("bandPct", band_pct),
+            ("minChangeUsd", min_change_usd),
+            ("cooldownSecs", cooldown_secs),
+            ("practice", practice),
+            ("capitalUsd", capital_usd),
+        ):
+            if value is not None:
+                body[key] = value
+        return HedgeSet.from_dict(
+            self._request("PUT", "/v1/agents/{0}/hedge".format(_seg(agent_id)), body=body)
+        )
+
+    def hedge_off(self, agent_id: str) -> HedgeSet:
+        """`DELETE /v1/agents/{id}/hedge`. NOT ENABLED FOR ACCOUNTS YET (404
+        until Ponk turns the hedged LP agent on). The short closes on the
+        hedge's next tick; its funds stay on the hedge account until they
+        are withdrawn. Needs a `trade` key."""
+        return HedgeSet.from_dict(
+            self._request("DELETE", "/v1/agents/{0}/hedge".format(_seg(agent_id)))
+        )
+
+    def exit_fee(self, agent_id: str) -> ExitFeeQuote:
+        """`GET /agents/{id}/exit-fee`. What an exit or a withdrawal of this
+        LP agent is charged, with the owner's $PONK tier (`ponk_tier`), for
+        the confirm step. Read-only. Needs `session_token=`."""
+        return ExitFeeQuote.from_dict(
+            self._request(
+                "GET", "/agents/{0}/exit-fee".format(_seg(agent_id)), wallet_session=True
+            )
+        )
+
+    def agent_exit_card(self, agent_id: str) -> ExitSnapshot:
+        """`GET /agents/{id}/exit-card`. The P&L card of the agent's latest
+        exit, the card the app opens once after every close. Raises
+        `PonkNotFoundError` before the first exit. Money is float USD or
+        `None` (the card prints a dash). A Perpetuals agent answers its
+        closing card here instead (read `raw_json`, or
+        `perp_agent_exit_card`, which reads it with a key). Needs
+        `session_token=`."""
+        return ExitSnapshot.from_dict(
+            self._request(
+                "GET", "/agents/{0}/exit-card".format(_seg(agent_id)), wallet_session=True
+            )
+        )
+
+    def position_close_card(self, signature: str) -> PositionCloseCard:
+        """`GET /positions/close-card/{signature}`. The closing card of a
+        position closed from the owner's own wallet, by the close
+        transaction's signature. Raises `PonkNotFoundError` for a signature
+        this account did not report closing. Needs `session_token=`."""
+        return PositionCloseCard.from_dict(
+            self._request(
+                "GET", "/positions/close-card/{0}".format(_seg(signature)), wallet_session=True
             )
         )
 
@@ -4727,6 +5105,7 @@ def _perp_body(
     break_even: Optional[bool] = None,
     trail: Optional[bool] = None,
     trail_fraction: Optional[float] = None,
+    rules: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     # Only the shape is checked here. Every gate is the server's, including
     # the market's maximum leverage, the stop against liquidation and the
@@ -4734,7 +5113,7 @@ def _perp_body(
     # prices. The coin is sent exactly as given (kPEPE stays kPEPE).
     body: Dict[str, Any] = {
         "coin": coin,
-        "direction": _perp.check_direction(direction),
+        "direction": _perp.check_direction(direction, with_rules=rules is not None),
         "leverage": _perp.check_leverage(leverage),
         "capitalUsd": capital_usd,
         "stopLossPct": stop_loss_pct,
@@ -4753,6 +5132,8 @@ def _perp_body(
         body["trail"] = bool(trail)
     if trail_fraction is not None:
         body["trailFraction"] = _perp.check_trail_fraction(trail_fraction)
+    if rules is not None:
+        body["rules"] = dict(rules)
     return body
 
 

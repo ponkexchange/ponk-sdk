@@ -11,11 +11,19 @@ list. Standard library only.
 
 from ._version import __version__
 
+#: The $PONK holder tiers: 1,000,000 PONK takes 10% off every agent fee,
+#: 5,000,000 PONK takes 20% off. They do not stack; the higher one wins.
+#: `PonkClient.ponk_perks(wallet)` reads a wallet's tier and every rate.
+PONK_TIERS = ("1m", "5m")
+PONK_TIER_THRESHOLDS = {"1m": 1_000_000, "5m": 5_000_000}
+PONK_TIER_DISCOUNT_PERCENT = {"1m": 10, "5m": 20}
 #: The one-time activation fee on an agent's first open, in basis points of
-#: the capital it opens with, lower for a wallet holding $PONK.
+#: the capital it opens with, lower for a wallet holding $PONK (`_HOLDER_`
+#: is the 1M tier, `_HOLDER_5M_` the 5M tier).
 #: Read the live rate for a wallet with `PonkClient.ponk_perks(...).activation_fee`.
 ACTIVATION_FEE_BPS = 100
-ACTIVATION_FEE_HOLDER_BPS = 50
+ACTIVATION_FEE_HOLDER_BPS = 90
+ACTIVATION_FEE_HOLDER_5M_BPS = 80
 #: The referrer's share of an activation, in basis points of the capital, paid in the
 #: opening transaction out of the fee (the user pays the same either way).
 ACTIVATION_REFERRER_BPS = 25
@@ -25,7 +33,8 @@ ACTIVATION_REFERRER_BPS = 25
 #: created on ponk.exchange. `Agent.activation_fee_bps` and `Agent.managed_fee_bps` state
 #: the rates of one agent; `PonkClient.evm_open_cost` states them before a create.
 ACTIVATION_FEE_API_BPS = 150
-ACTIVATION_FEE_API_HOLDER_BPS = 75
+ACTIVATION_FEE_API_HOLDER_BPS = 135
+ACTIVATION_FEE_API_HOLDER_5M_BPS = 120
 #: The exit fee, in basis points of what leaves an agent that has opened a
 #: position, lower for a wallet holding $PONK, taken in kind
 #: on every withdrawal and exit, on every chain, for agents created in the
@@ -33,13 +42,15 @@ ACTIVATION_FEE_API_HOLDER_BPS = 75
 #: none. `Agent.exit_fee_bps` and `PonkClient.ponk_perks(...).exit_fee` state
 #: the live rates.
 EXIT_FEE_BPS = 100
-EXIT_FEE_HOLDER_BPS = 50
+EXIT_FEE_HOLDER_BPS = 90
+EXIT_FEE_HOLDER_5M_BPS = 80
 #: The farming reward fee, in basis points of a farm emission an agent
 #: harvests or claims (CAKE, AERO, Meteora DAMM v2 pool rewards, and Orca and
 #: Raydium emissions paid in a mint that is not a pool leg), lower for a
 #: wallet holding $PONK. Swap-fee yield keeps its own rate.
 FARM_REWARD_FEE_BPS = 1000
 FARM_REWARD_FEE_HOLDER_BPS = 900
+FARM_REWARD_FEE_HOLDER_5M_BPS = 800
 from . import evm
 from .evm import (
     CHAINS,
@@ -59,6 +70,27 @@ from .evm import (
 )
 from . import perpetuals
 from .perpetuals import HIGH_LEVERAGE_ACK_PHRASE, HIGH_LEVERAGE_WARNING
+from .models import (  # 0.21.0
+    ExitFeeQuote,
+    Hedge,
+    HedgeLink,
+    HedgePreview,
+    HedgeSet,
+    OrderRule,
+    OrderRuleLink,
+    OrderRules,
+    PerpRules,
+    PerpSolDeposit,
+    PerpSolFundingQuote,
+    PerpSolFundingSent,
+    PerpSolPayout,
+    PonkNextTier,
+    PonkTierInfo,
+    PonkTierRate,
+    PositionCloseCard,
+    RulesCheck,
+    RulesSaved,
+)
 from .models import (  # 0.18.0, Perpetuals
     PerpAccount,
     PerpAgent,
@@ -390,6 +422,32 @@ from .models import (  # 0.7.0
 )
 
 __all__ = [
+    "PONK_TIERS",
+    "PONK_TIER_THRESHOLDS",
+    "PONK_TIER_DISCOUNT_PERCENT",
+    "ACTIVATION_FEE_HOLDER_5M_BPS",
+    "ACTIVATION_FEE_API_HOLDER_5M_BPS",
+    "EXIT_FEE_HOLDER_5M_BPS",
+    "FARM_REWARD_FEE_HOLDER_5M_BPS",
+    "ExitFeeQuote",
+    "Hedge",
+    "HedgeLink",
+    "HedgePreview",
+    "HedgeSet",
+    "OrderRule",
+    "OrderRuleLink",
+    "OrderRules",
+    "PerpRules",
+    "PerpSolDeposit",
+    "PerpSolFundingQuote",
+    "PerpSolFundingSent",
+    "PerpSolPayout",
+    "PonkNextTier",
+    "PonkTierInfo",
+    "PonkTierRate",
+    "PositionCloseCard",
+    "RulesCheck",
+    "RulesSaved",
     "ACTIVATION_FEE_API_BPS",
     "ACTIVATION_FEE_API_HOLDER_BPS",
     "EXIT_FEE_BPS",

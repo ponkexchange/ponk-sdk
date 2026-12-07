@@ -322,6 +322,10 @@ enum Cmd {
         #[arg(long)]
         confirm: bool,
     },
+    /// A wallet's $PONK holder tier (1M PONK: 10% off every agent fee, 5M
+    /// PONK: 20% off), the PONK to the next tier, and each fee per tier. No
+    /// key needed.
+    Perks { wallet: String },
     /// Perpetuals agents on Hyperliquid: markets, typed trades, closes,
     /// stops, exits and fleets. `ponk pause` and `ponk resume` work on a
     /// Perpetuals agent too.
@@ -390,6 +394,7 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Leaderboard { window, chains } => leaderboard(&cli, window.as_deref(), chains.as_deref()).await,
         Cmd::FeedPrefs { action } => feed_prefs(&cli, action.as_ref()).await,
         Cmd::Whoami => whoami(&cli).await,
+        Cmd::Perks { wallet } => perks(&cli, wallet).await,
         Cmd::Chains => chains(&cli).await,
         Cmd::EvmPools { chain, venue, search, limit } => {
             evm_pools(&cli, chain, venue.as_deref(), search.as_deref(), *limit).await
@@ -1910,6 +1915,52 @@ async fn leaderboard(cli: &Cli, window: Option<&str>, chains: Option<&str>) -> R
     Ok(())
 }
 
+async fn perks(cli: &Cli, wallet: &str) -> Result<()> {
+    let client = client(cli, false)?;
+    if cli.json {
+        return print_json(&client.get_json(&format!("/public/ponk/perks/{}", urlencode(wallet))).await?);
+    }
+    let p = client.ponk_perks(wallet).await?;
+    print!("{}", perks_text(&p));
+    Ok(())
+}
+
+/// The perks read as the CLI prints it. Pure, so it is tested.
+fn perks_text(p: &ponk::PonkPerks) -> String {
+    let mut out = String::new();
+    let balance = p.balance_ui.map(|b| format!("{b:.0}")).unwrap_or_else(|| DASH.to_string());
+    out.push_str(&format!("tier    {}  ({} PONK)\n", dash(p.tier.as_deref()), balance));
+    match &p.next_tier {
+        Some(n) => out.push_str(&format!(
+            "next    {}: {} PONK more for {}% off\n",
+            dash(n.tier.as_deref()),
+            n.shortfall_ui.map(|s| format!("{s:.0}")).unwrap_or_else(|| DASH.to_string()),
+            n.discount_percent.map(|d| d.to_string()).unwrap_or_else(|| DASH.to_string()),
+        )),
+        None if p.tier.as_deref() == Some("5m") => out.push_str("next    none, the top tier\n"),
+        None => {}
+    }
+    let rows: Vec<(&str, Option<&ponk::FeeRates>)> = vec![
+        ("agent fee (app)", p.managed_agent_fee.as_ref()),
+        ("agent fee (API)", p.api_agent_fee.as_ref()),
+        ("agent fee (self-custody)", p.non_custodial_agent_fee.as_ref()),
+        ("activation fee", p.activation_fee.as_ref()),
+        ("exit fee", p.exit_fee.as_ref()),
+    ];
+    let pct = |v: Option<f64>| v.map(|v| format!("{v}%")).unwrap_or_else(|| DASH.to_string());
+    for (label, rates) in rows {
+        let Some(r) = rates else { continue };
+        out.push_str(&format!(
+            "{label}: you pay {}, base {}, 1M {}, 5M {}\n",
+            pct(r.effective_percent),
+            pct(r.base_percent),
+            pct(r.rate_for("1m").and_then(|t| t.percent)),
+            pct(r.rate_for("5m").and_then(|t| t.percent)),
+        ));
+    }
+    out
+}
+
 async fn whoami(cli: &Cli) -> Result<()> {
     let client = client(cli, true)?;
     if cli.json {
@@ -1925,6 +1976,20 @@ async fn whoami(cli: &Cli) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perks_print_the_tier_the_next_tier_and_each_rate() {
+        let p: ponk::PonkPerks = serde_json::from_str(
+            r#"{"balanceUi":2500000.0,"tier":"1m","nextTier":{"tier":"5m","thresholdUi":5000000,"shortfallUi":2500000.0,"discountPercent":20},
+                "exitFee":{"baseBps":100,"effectiveBps":90,"basePercent":1.0,"effectivePercent":0.9,"tiers":[{"tier":"1m","bps":90,"percent":0.9},{"tier":"5m","bps":80,"percent":0.8}]}}"#,
+        )
+        .unwrap();
+        let t = perks_text(&p);
+        assert!(t.contains("tier    1m  (2500000 PONK)"), "{t}");
+        assert!(t.contains("next    5m: 2500000 PONK more for 20% off"), "{t}");
+        assert!(t.contains("exit fee: you pay 0.9%, base 1%, 1M 0.9%, 5M 0.8%"), "{t}");
+        assert!(!t.contains("agent fee (app)"), "{t}");
+    }
 
     #[test]
     fn uuid_detection_separates_own_agents_from_public_slugs() {

@@ -3231,7 +3231,8 @@ impl Client {
     /// `POST /v1/perp-agents/{id}/close`. Close the position; the funds stay
     /// on the agent's Hyperliquid account and it opens nothing new.
     /// `confirm` must be true, or [`Error::InvalidArgument`] and nothing is
-    /// sent. Needs a `trade` key.
+    /// sent. Recorded as a request, and the agent is woken to carry it out at
+    /// once rather than at its next scheduled check. Needs a `trade` key.
     pub async fn close_perp_agent(&self, agent_id: &str, confirm: bool) -> Result<PerpOwnerAnswer> {
         if !confirm {
             return Err(Error::InvalidArgument("confirm must be true to close the position. Nothing was sent.".into()));
@@ -3267,7 +3268,8 @@ impl Client {
 
     /// `POST /v1/perp-agents/{id}/stop`. Move the stop closer, never wider.
     /// `stop_pct` is a percent from the mark, more than 0 and under 90, as a
-    /// decimal string (`"2"` for 2%). Needs a `trade` key.
+    /// decimal string (`"2"` for 2%). The agent is woken to move it at once.
+    /// Needs a `trade` key.
     pub async fn tighten_perp_stop(&self, agent_id: &str, stop_pct: &str) -> Result<PerpOwnerAnswer> {
         self.post(
             &format!("/v1/perp-agents/{}/stop", seg(agent_id)),
@@ -3281,10 +3283,12 @@ impl Client {
     ///
     /// MOVES REAL FUNDS. `confirm` must be true, or [`Error::InvalidArgument`]
     /// and nothing is sent. The agent is paused first (its stop and
-    /// Liquidation Guard keep running), then over its next ticks it closes
-    /// what is open, settles, takes the exit fee only if it ever traded, and
-    /// withdraws the rest to the withdrawal address proven in its
-    /// authorization; no other address can be named. Returns at once: read
+    /// Liquidation Guard keep running) and woken at once; over its next ticks
+    /// it closes what is open, settles, takes the exit fee only if it ever
+    /// traded, and withdraws the rest to the withdrawal address proven in its
+    /// authorization, or as USDC to the owner's Solana wallet when the
+    /// authorization names a Solana payout (`solana_payout`); no other
+    /// address can be named. Returns at once: read
     /// [`Client::perp_agent`]. Needs a `trade` key. Takes the fund timeout.
     pub async fn exit_perp_agent(&self, agent_id: &str, confirm: bool) -> Result<PerpExit> {
         if !confirm {
@@ -3296,6 +3300,231 @@ impl Client {
             self.fund_timeout,
         )
         .await
+    }
+
+    // -- 0.21.0: Solana funding and payouts, rules, cards, the hedge -------
+
+    /// `POST /perp-agents/{id}/fund/solana/prepare`. One UNSIGNED Solana
+    /// transaction that deposits `asset` (`SOL` or `USDC`) into the agent's
+    /// own Hyperliquid account as USDC, through Relay.
+    ///
+    /// `amount` is in the asset, as typed (`"2.5"`). The server refuses,
+    /// before anything is signed, what it can know will fail: the wallet's
+    /// balance (0.01 SOL stays for fees), an agent that is exiting or whose
+    /// authorization lapsed, a practice or testnet agent, another deposit in
+    /// flight, and the limits in [`PerpAgent::sol_funding`](crate::PerpAgent).
+    /// The transaction is simulated against live state before it is returned.
+    /// Sign it with the owner's Solana wallet WITHOUT sending it, then call
+    /// [`Client::perp_sol_fund_submit`].
+    ///
+    /// A WALLET SESSION ROUTE: `session` is the owner's signed-in session
+    /// token (`POST /auth/nonce` then `/auth/verify`); the client's API key is
+    /// never sent here, and the server refuses a key. Answers 404 where
+    /// funding from Solana is switched off.
+    pub async fn perp_sol_fund_prepare(&self, session: &str, agent_id: &str, asset: &str, amount: &str) -> Result<PerpSolFundingQuote> {
+        let body = serde_json::json!({ "asset": asset, "amount": amount });
+        self.session_post(session, &format!("/perp-agents/{}/fund/solana/prepare", seg(agent_id)), &body, self.timeout).await
+    }
+
+    /// `POST /perp-agents/{id}/fund/solana/submit`. Send the deposit the
+    /// owner's wallet signed, once. `signed_transaction` is base64 and must
+    /// carry the prepared instructions unchanged and in order, with the
+    /// owner's signature (a wallet may add its own compute budget or
+    /// assertions). A second submit of the same deposit is refused. `status`
+    /// `unknown` means the chain decides: read [`Client::perp_sol_fundings`],
+    /// never submit again. A wallet session route.
+    pub async fn perp_sol_fund_submit(&self, session: &str, agent_id: &str, funding_id: &str, signed_transaction: &str) -> Result<PerpSolFundingSent> {
+        let body = serde_json::json!({ "fundingId": funding_id, "signedTransaction": signed_transaction });
+        self.session_post(session, &format!("/perp-agents/{}/fund/solana/submit", seg(agent_id)), &body, self.fund_timeout).await
+    }
+
+    /// `GET /perp-agents/{id}/fund/solana`. Every deposit from a Solana
+    /// wallet into this agent, unsettled ones read first, each with its
+    /// status, sentence and links. A wallet session route.
+    pub async fn perp_sol_fundings(&self, session: &str, agent_id: &str) -> Result<Vec<PerpSolDeposit>> {
+        self.session_get(session, &format!("/perp-agents/{}/fund/solana", seg(agent_id))).await
+    }
+
+    /// `GET /perp-agents/{id}/payouts/solana`. Every withdrawal this agent
+    /// paid as USDC to the owner's Solana wallet through Circle, with its
+    /// delivery read from the Solana side (`mint_tx` once delivered). The
+    /// same payout is on its withdrawal in [`Client::perp_agent_ledger`]
+    /// (`solana_payout`). A wallet session route.
+    pub async fn perp_sol_payouts(&self, session: &str, agent_id: &str) -> Result<Vec<PerpSolPayout>> {
+        self.session_get(session, &format!("/perp-agents/{}/payouts/solana", seg(agent_id))).await
+    }
+
+    /// `GET /v1/perp-agents/{id}/rules`. The agent's custom rule set, whether
+    /// rules can be set on it, its direction and largest position. Custom
+    /// rules for Perpetuals agents are switched off for accounts until Ponk
+    /// turns them on; `enabled` says so.
+    pub async fn perp_agent_rules(&self, agent_id: &str) -> Result<PerpRules> {
+        self.get(&format!("/v1/perp-agents/{}/rules", seg(agent_id))).await
+    }
+
+    /// `PUT /v1/perp-agents/{id}/rules`. Set the agent's custom rule set, or
+    /// remove it with `None`.
+    ///
+    /// A rule set is `{"rules": [...], "guards": {...}}`: 1 to 12 rules, each
+    /// `{"if": {"all" | "any": [1 to 6 leaves]}, "then": action}`, first match
+    /// wins, an absent metric is false. A leaf is `{"metric", "op", "value"}`
+    /// with `op` one of `gt`, `gte`, `lt`, `lte`, `eq`; metrics are
+    /// `mark_price`, `move_1h_pct`, `move_4h_pct`, `move_24h_pct`,
+    /// `funding_hourly_bps`, `realized_vol_bps`, `upnl_usd`, `roi_pct`,
+    /// `position` (`flat`, `long`, `short`, `eq` only), `position_age_secs`,
+    /// `hour_utc` and `secs_since_last_action`. Actions are `open` (`side`,
+    /// `size_usd`), `add` (`size_usd`), `reduce` (`fraction` 0.1 to 0.9),
+    /// `close`, `tighten_stop` (`stop_pct`) and `pause`. `guards` holds
+    /// `cooldown_secs` (60 or more, default 900) and `max_actions_per_day` (1
+    /// to 48, default 12). Every action goes through the signed mandate, the
+    /// risk checks and Liquidation Guard; a stop only ever tightens. A hedge
+    /// takes no rules, and an agent trading `both` sides keeps at least one
+    /// `open` rule. Needs a `trade` key. Answers 404 while rules are switched
+    /// off for accounts.
+    pub async fn set_perp_agent_rules(&self, agent_id: &str, rules: Option<&serde_json::Value>) -> Result<RulesSaved> {
+        let body = serde_json::json!({ "rules": rules });
+        self.put_json(&format!("/v1/perp-agents/{}/rules", seg(agent_id)), &body).await
+    }
+
+    /// `POST /v1/custom-rules/validate`. A rule set checked exactly as create
+    /// and update check it, creating nothing. `target` is `perps` (checked
+    /// against `direction`, default `both`, and `max_position_usd` when given)
+    /// or `orders` (an order rule's config, checked against the key's own
+    /// wallet). A refused set is an `Err` naming the field; a target that is
+    /// switched off answers 404.
+    pub async fn validate_custom_rules(
+        &self,
+        target: &str,
+        config: &serde_json::Value,
+        direction: Option<&str>,
+        max_position_usd: Option<f64>,
+    ) -> Result<RulesCheck> {
+        if !crate::perpetuals::RULE_TARGETS.contains(&target) {
+            return Err(Error::InvalidArgument("target is perps or orders. Nothing was sent.".into()));
+        }
+        let mut body = serde_json::json!({ "target": target, "config": config });
+        if let Some(d) = direction {
+            body["direction"] = serde_json::json!(d);
+        }
+        if let Some(m) = max_position_usd {
+            body["maxPositionUsd"] = serde_json::json!(m);
+        }
+        self.post("/v1/custom-rules/validate", Some(&body), self.timeout).await
+    }
+
+    /// `GET /v1/order-rules`. The account's Jupiter order rules, each with
+    /// its last 5 prepared links. An order rule never places an order: when
+    /// its condition holds the server prepares the orders it names and
+    /// notifies the owner with a link that signs exactly those, in their own
+    /// wallet, before it expires. Switched off for accounts until Ponk turns
+    /// it on (404).
+    pub async fn order_rules(&self) -> Result<OrderRules> {
+        self.get("/v1/order-rules").await
+    }
+
+    /// `POST /v1/order-rules`. A new order rule: `name` (1 to 80 characters)
+    /// and `config`, `{"watch": mint, "if": {...}, "then": {"action":
+    /// "place", "orders": [...]} | {"action": "cancel", ...}, "guards":
+    /// {"cooldown_secs", "max_fires", "link_ttl_secs"}}`. The metrics on the
+    /// watched mint are `price_usd`, `change_5m_pct`, `change_1h_pct`,
+    /// `change_24h_pct`, `mcap_usd` and `hour_utc`; the orders take the
+    /// shapes [`Client::plan_orders`] takes. The wallet is the key's own.
+    /// Needs a `trade` key.
+    pub async fn create_order_rule(&self, name: &str, config: &serde_json::Value) -> Result<OrderRule> {
+        let body = serde_json::json!({ "name": name, "config": config });
+        self.post("/v1/order-rules", Some(&body), self.timeout).await
+    }
+
+    /// `PUT /v1/order-rules/{id}`. Rename it, replace its config, or set
+    /// `status` to `active` or `paused`. Needs a `trade` key.
+    pub async fn update_order_rule(
+        &self,
+        rule_id: &str,
+        name: Option<&str>,
+        config: Option<&serde_json::Value>,
+        status: Option<&str>,
+    ) -> Result<OrderRule> {
+        if let Some(s) = status {
+            if s != "active" && s != "paused" {
+                return Err(Error::InvalidArgument("status is active or paused. Nothing was sent.".into()));
+            }
+        }
+        let mut body = serde_json::Map::new();
+        if let Some(n) = name {
+            body.insert("name".into(), serde_json::json!(n));
+        }
+        if let Some(c) = config {
+            body.insert("config".into(), c.clone());
+        }
+        if let Some(s) = status {
+            body.insert("status".into(), serde_json::json!(s));
+        }
+        self.put_json(&format!("/v1/order-rules/{}", seg(rule_id)), &serde_json::Value::Object(body)).await
+    }
+
+    /// `DELETE /v1/order-rules/{id}`. Needs a `trade` key.
+    pub async fn delete_order_rule(&self, rule_id: &str) -> Result<serde_json::Value> {
+        self.delete(&format!("/v1/order-rules/{}", seg(rule_id))).await
+    }
+
+    /// `POST /v1/agents/hedge/preview`. NOT ENABLED FOR ACCOUNTS YET: the
+    /// hedged LP agent is built and switched off, and every hedge route
+    /// answers 404 until Ponk turns it on.
+    ///
+    /// What a short of the LP's volatile token on Hyperliquid would open now,
+    /// for an existing LP agent or a pool. Offered on Meteora DLMM, Orca and
+    /// Raydium pools and on EVM pools. Creates nothing.
+    pub async fn hedge_preview(&self, request: &HedgePreviewRequest) -> Result<HedgePreview> {
+        self.post("/v1/agents/hedge/preview", Some(request), self.timeout).await
+    }
+
+    /// `GET /v1/agents/{id}/hedge`. NOT ENABLED FOR ACCOUNTS YET (404 until
+    /// Ponk turns the hedged LP agent on). The LP agent's hedge: the link,
+    /// the exposure, the target, what is left unhedged and the hedge's own
+    /// result.
+    pub async fn hedge(&self, agent_id: &str) -> Result<Hedge> {
+        self.get(&format!("/v1/agents/{}/hedge", seg(agent_id))).await
+    }
+
+    /// `PUT /v1/agents/{id}/hedge`. NOT ENABLED FOR ACCOUNTS YET (404 until
+    /// Ponk turns the hedged LP agent on). Turns the LP agent's hedge on,
+    /// which creates its Perpetuals agent (`created`), or changes its
+    /// settings. No money moves here: the hedge agent is authorized and
+    /// funded like any Perpetuals agent. Needs a `trade` key.
+    pub async fn set_hedge(&self, agent_id: &str, settings: &HedgeSettings) -> Result<HedgeSet> {
+        self.put_json(&format!("/v1/agents/{}/hedge", seg(agent_id)), settings).await
+    }
+
+    /// `DELETE /v1/agents/{id}/hedge`. NOT ENABLED FOR ACCOUNTS YET (404
+    /// until Ponk turns the hedged LP agent on). The short closes on the
+    /// hedge's next tick; its funds stay on the hedge account until they are
+    /// withdrawn. Needs a `trade` key.
+    pub async fn hedge_off(&self, agent_id: &str) -> Result<HedgeSet> {
+        self.delete(&format!("/v1/agents/{}/hedge", seg(agent_id))).await
+    }
+
+    /// `GET /agents/{id}/exit-fee`. What an exit or a withdrawal of this LP
+    /// agent is charged, with the owner's $PONK tier (`ponk_tier`), for the
+    /// confirm step. Read-only. A wallet session route.
+    pub async fn exit_fee(&self, session: &str, agent_id: &str) -> Result<ExitFeeQuote> {
+        self.session_get(session, &format!("/agents/{}/exit-fee", seg(agent_id))).await
+    }
+
+    /// `GET /agents/{id}/exit-card`. The P&L card of the agent's latest exit,
+    /// the card the app opens once after every close; an `Err` with status
+    /// 404 before the first exit. A Perpetuals agent answers its closing card
+    /// here instead: read it with [`Client::perp_agent_exit_card`]. A wallet
+    /// session route.
+    pub async fn agent_exit_card(&self, session: &str, agent_id: &str) -> Result<ExitSnapshot> {
+        self.session_get(session, &format!("/agents/{}/exit-card", seg(agent_id))).await
+    }
+
+    /// `GET /positions/close-card/{signature}`. The closing card of a
+    /// position closed from the owner's own wallet, by the close
+    /// transaction's signature; 404 for a signature this account did not
+    /// report closing. A wallet session route.
+    pub async fn position_close_card(&self, session: &str, signature: &str) -> Result<PositionCloseCard> {
+        self.session_get(session, &format!("/positions/close-card/{}", seg(signature))).await
     }
 
     /// `POST /copilot/perp/plans`. Plan a fleet of Perpetuals agents from one
@@ -3615,6 +3844,25 @@ impl Client {
     }
 
     // -- transport ---------------------------------------------------------
+
+    /// A GET on a wallet session route: the session is the bearer and the
+    /// API key is never sent (the server refuses a key there).
+    async fn session_get<T: DeserializeOwned>(&self, session: &str, path: &str) -> Result<T> {
+        if session.trim().is_empty() {
+            return Err(Error::InvalidArgument(format!("GET {path} needs a wallet session token. Nothing was sent.")));
+        }
+        let request = self.http.get(self.url(path)).timeout(self.timeout).bearer_auth(session);
+        self.send_with_auth(request, path, &[], false).await
+    }
+
+    /// A POST on a wallet session route, as [`Client::session_get`].
+    async fn session_post<B: Serialize + ?Sized, T: DeserializeOwned>(&self, session: &str, path: &str, body: &B, timeout: Duration) -> Result<T> {
+        if session.trim().is_empty() {
+            return Err(Error::InvalidArgument(format!("POST {path} needs a wallet session token. Nothing was sent.")));
+        }
+        let request = self.http.post(self.url(path)).timeout(timeout).bearer_auth(session).json(body);
+        self.send_with_auth(request, path, &[], false).await
+    }
 
     async fn put_json<B: Serialize + ?Sized, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
         let request = self.http.put(self.url(path)).timeout(self.timeout).json(body);

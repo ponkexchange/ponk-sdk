@@ -72,6 +72,7 @@ __all__ = [
     "BOOK_SIG_FIGS",
     "MAX_RESULTS",
     "DIRECTIONS",
+    "RULE_TARGETS",
     "MARKET_SORTS",
     "CANDLE_INTERVALS",
     "MAX_CANDLE_BARS",
@@ -206,11 +207,19 @@ def needs_confirmation(leverage_or_preview: Any) -> bool:
     return check_leverage(value) > HIGH_LEVERAGE_ABOVE
 
 
-def check_direction(direction: Any) -> str:
-    """`long` or `short`, else `ValueError` with the server's sentence."""
+def check_direction(direction: Any, *, with_rules: bool = False) -> str:
+    """`long` or `short`, else `ValueError` with the server's sentence.
+    With a custom rule set (`with_rules=True`) `both` is allowed too: each
+    `open` rule then names its side."""
+    if with_rules and direction == "both":
+        return direction
     if direction not in DIRECTIONS:
-        raise ValueError("Say long or short.")
+        raise ValueError("Say long or short." if not with_rules else "Say long, short or both.")
     return direction
+
+
+#: The custom rule targets `validate_custom_rules` takes.
+RULE_TARGETS: Tuple[str, ...] = ("perps", "orders")
 
 
 def check_trail_fraction(fraction: Any) -> float:

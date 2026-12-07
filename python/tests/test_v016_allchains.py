@@ -524,7 +524,7 @@ class TestShapes(unittest.TestCase):
 
 class TestExitFee(unittest.TestCase):
     def test_the_constants(self):
-        self.assertEqual((ponk.EXIT_FEE_BPS, ponk.EXIT_FEE_HOLDER_BPS), (100, 50))
+        self.assertEqual((ponk.EXIT_FEE_BPS, ponk.EXIT_FEE_HOLDER_BPS), (100, 90))
 
     def test_an_evm_exit_lists_what_the_fee_took(self):
         w = Withdrawal.from_dict(fx("exit_fee.json"))

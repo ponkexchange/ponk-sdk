@@ -34,6 +34,34 @@ pub enum PerpCmd {
     Ledger { id: String },
     /// The closing card of an agent that has closed.
     Card { id: String },
+    /// The agent's custom rule set, whether rules can be set on it, and its
+    /// largest position. Custom rules are switched off for accounts until
+    /// Ponk turns them on.
+    Rules { id: String },
+    /// Set the agent's custom rule set from a JSON file, or remove it.
+    SetRules {
+        id: String,
+        /// A JSON file holding the rule set ({"rules": [...], "guards": {...}}).
+        #[arg(long, conflicts_with = "clear", required_unless_present = "clear")]
+        file: Option<std::path::PathBuf>,
+        /// Remove the rule set.
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Deposits into the agent from a Solana wallet. Needs a wallet session
+    /// (PONK_SESSION), never an API key.
+    Fundings {
+        id: String,
+        #[arg(long, env = "PONK_SESSION", hide_env_values = true)]
+        session: String,
+    },
+    /// Withdrawals the agent paid as USDC to the owner's Solana wallet.
+    /// Needs a wallet session (PONK_SESSION), never an API key.
+    Payouts {
+        id: String,
+        #[arg(long, env = "PONK_SESSION", hide_env_values = true)]
+        session: String,
+    },
     /// One market's order book now, best first. No key needed.
     Book {
         /// The market's coin (BTC) or id (perp:hyperliquid:BTC).
@@ -129,7 +157,7 @@ pub struct TradeArgs {
     /// The market's coin, e.g. BTC.
     #[arg(long)]
     coin: String,
-    /// long or short.
+    /// long or short; both only with --rules, each open rule naming its side.
     #[arg(long)]
     side: String,
     /// Isolated leverage, 1 up to the market's own maximum. Above 10x the
@@ -167,6 +195,10 @@ pub struct TradeArgs {
     /// (the default), 0.002 to 0.5.
     #[arg(long = "trail-fraction")]
     trail_fraction: Option<f64>,
+    /// A JSON file holding a custom rule set. Custom rules are switched off
+    /// for accounts until Ponk turns them on.
+    #[arg(long)]
+    rules: Option<std::path::PathBuf>,
 }
 
 impl TradeArgs {
@@ -190,6 +222,9 @@ impl TradeArgs {
         if let Some(f) = self.trail_fraction {
             t = t.trail_fraction(f);
         }
+        if let Some(path) = &self.rules {
+            t = t.rules(read_rules(path)?);
+        }
         // The shape only; every gate, the market's maximum leverage included,
         // is the server's.
         t.check()?;
@@ -205,6 +240,40 @@ pub async fn run(cli: &Cli, cmd: &PerpCmd) -> Result<()> {
         PerpCmd::Decisions { id } => decisions(cli, id).await,
         PerpCmd::Ledger { id } => raw(cli, &agent_path(id, "/ledger")).await,
         PerpCmd::Card { id } => card(cli, id).await,
+        PerpCmd::Rules { id } => raw(cli, &agent_path(id, "/rules")).await,
+        PerpCmd::SetRules { id, file, clear } => set_rules(cli, id, file.as_deref(), *clear).await,
+        PerpCmd::Fundings { id, session } => {
+            let rows = client(cli, false)?.perp_sol_fundings(session, id).await?;
+            if cli.json {
+                return print_json(&serde_json::to_value(rows.iter().map(|r| serde_json::json!({
+                    "id": r.id, "asset": r.asset, "amount": r.amount, "arrivesUsd": r.arrives_usd,
+                    "status": r.status, "outcomeUnknown": r.outcome_unknown, "sentence": r.sentence,
+                })).collect::<Vec<_>>())?);
+            }
+            if rows.is_empty() {
+                println!("No deposits from Solana.");
+            }
+            for r in &rows {
+                println!("{} {} {} -> {} USDC  {}  {}", dash(r.created_at.as_deref()), dash(r.amount.as_deref()), dash(r.asset.as_deref()), dash(r.arrives_usd.as_deref()), dash(r.status.as_deref()), dash(r.sentence.as_deref()));
+            }
+            Ok(())
+        }
+        PerpCmd::Payouts { id, session } => {
+            let rows = client(cli, false)?.perp_sol_payouts(session, id).await?;
+            if cli.json {
+                return print_json(&serde_json::to_value(rows.iter().map(|r| serde_json::json!({
+                    "withdrawalId": r.withdrawal_id, "wallet": r.wallet, "amountUsd": r.amount_usd,
+                    "mintedUsd": r.minted_usd, "status": r.status, "mintTx": r.mint_tx, "sentence": r.sentence,
+                })).collect::<Vec<_>>())?);
+            }
+            if rows.is_empty() {
+                println!("No Solana payouts.");
+            }
+            for r in &rows {
+                println!("{} {} USDC to {}  {}  {}", dash(r.created_at.as_deref()), dash(r.amount_usd.as_deref()), dash(r.wallet.as_deref()), dash(r.status.as_deref()), dash(r.mint_tx.as_deref()));
+            }
+            Ok(())
+        }
         PerpCmd::Book { market, sig_figs, levels } => book(cli, market, *sig_figs, *levels).await,
         PerpCmd::Results { market, limit } => results(cli, market.as_deref(), *limit).await,
         PerpCmd::Preview(args) => preview(cli, args).await,
@@ -220,6 +289,29 @@ pub async fn run(cli: &Cli, cmd: &PerpCmd) -> Result<()> {
         PerpCmd::FleetPause { fleet_id } => fleet_batch(cli, fleet_id, true).await,
         PerpCmd::FleetResume { fleet_id } => fleet_batch(cli, fleet_id, false).await,
     }
+}
+
+/// A rule set read from a JSON file, as sent.
+fn read_rules(path: &std::path::Path) -> Result<serde_json::Value> {
+    let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("could not read {}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("{} is not JSON: {e}", path.display()))
+}
+
+async fn set_rules(cli: &Cli, id: &str, file: Option<&std::path::Path>, clear: bool) -> Result<()> {
+    let rules = match (file, clear) {
+        (_, true) => None,
+        (Some(p), false) => Some(read_rules(p)?),
+        (None, false) => bail!("Name the rule set with --file, or remove it with --clear."),
+    };
+    let saved = client(cli, true)?.set_perp_agent_rules(id, rules.as_ref()).await?;
+    if cli.json {
+        return print_json(&serde_json::json!({ "ok": saved.ok, "rules": saved.rules, "warnings": saved.warnings }));
+    }
+    println!("{}", if saved.rules.is_some() { "Rules saved. The agent runs them from its next check." } else { "Rules removed." });
+    for w in &saved.warnings {
+        println!("warning: {w}");
+    }
+    Ok(())
 }
 
 async fn raw(cli: &Cli, path: &str) -> Result<()> {

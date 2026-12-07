@@ -172,7 +172,7 @@ class TestPrivacy(unittest.TestCase):
 class TestActivationFee(unittest.TestCase):
     def test_constants(self):
         self.assertEqual(ponk.ACTIVATION_FEE_BPS, 100)
-        self.assertEqual(ponk.ACTIVATION_FEE_HOLDER_BPS, 50)
+        self.assertEqual(ponk.ACTIVATION_FEE_HOLDER_BPS, 90)
         self.assertEqual(ponk.ACTIVATION_REFERRER_BPS, 25)
 
     def test_perks_carry_the_activation_rate(self):

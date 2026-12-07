@@ -327,7 +327,7 @@ agent = ponk.create_perp_agent(coin="ETH", direction="short", leverage=2,
 now = ponk.perp_agent(agent.id)
 print(now.account.position, now.decision.sentences if now.decision else None)
 
-# Owner actions, carried out on the agent's next ticks.
+# Owner actions: the agent is woken to carry each out at once.
 ponk.tighten_perp_stop(agent.id, "2")           # closer only
 ponk.close_perp_agent(agent.id, confirm=True)   # the funds stay on its account
 ponk.exit_perp_agent(agent.id, confirm=True)    # close, settle, withdraw
@@ -389,7 +389,7 @@ raised.
 
 `perp_agent(id).config` carries `break_even`, `trail` and `trail_fraction`
 as the agent runs them, and `sol_funding` is set when the agent can be
-funded from a Solana wallet (signed in the app; a key never reaches it).
+funded from a Solana wallet (below).
 `delete_agent(id)` on a Perpetuals agent is refused (`PonkConflictError`)
 while its Hyperliquid account holds a position or $0.01 or more, or a
 withdrawal is on its way: exit first. A practice agent always deletes.
@@ -422,8 +422,81 @@ authorization, which sets the address its withdrawals go to. `copilot_fleet(id).
 reads every agent live; `copilot_tighten_agent_stops`, `copilot_pause_fleet`,
 `copilot_resume_fleet` and `copilot_stop_fleet` act on all of them.
 
-What has no method here: authorizing the agent and funding its Hyperliquid
-account, both wallet signatures in the app.
+What has no method here: authorizing the agent, a wallet signature in the
+app. Funding its Hyperliquid account is a transfer from the owner's own
+wallet: in the app, or from a Solana wallet with the methods below.
+
+### Funding from a Solana wallet and Solana payouts
+
+Where `perp_agent(id).sol_funding` is set (a live mainnet agent, with the
+dollar limits in force), the owner's Solana wallet can fund the agent with SOL
+or USDC, arriving as USDC on its Hyperliquid account through Relay. These are
+WALLET SESSION routes: the client needs `session_token=` and never sends the
+API key there, because the deposit is the owner's own signature.
+
+```python
+ponk = PonkClient(session_token="...")       # POST /auth/nonce, then /auth/verify
+q = ponk.perp_sol_fund_prepare(agent_id, asset="SOL", amount="2.5")
+print(q.amount_usd, q.arrives_usd, q.at_least_usd, q.relay_fee_usd, q.network_fee_sol)
+signed_b64 = my_wallet_sign_only(q.transaction)  # sign, do not send
+sent = ponk.perp_sol_fund_submit(agent_id, funding_id=q.funding_id,
+                                 signed_transaction=signed_b64)
+for d in ponk.perp_sol_fundings(agent_id):     # status, sentence, links
+    print(d.status, d.outcome_unknown, d.sentence)
+```
+
+The server refuses, before anything is signed, what it can know will fail:
+the balance (0.01 SOL stays for fees), an agent that is exiting or whose
+authorization lapsed, another deposit in flight, and the limits. The
+transaction comes back already simulated; a refund goes to the same wallet.
+A `submit` answered `unknown` is read again with `perp_sol_fundings`, never
+sent twice. Withdrawals the agent paid as USDC to the owner's Solana wallet
+are in `perp_sol_payouts(agent_id)`, and each ledger withdrawal carries its
+`solana_payout` (`status` `sent`, `burned`, `attested`, `delivered`, with
+`mint_tx` once delivered).
+
+### Custom rules (switched off for accounts)
+
+Built and switched off: every route below answers 404 until Ponk turns
+custom rules on. A Perpetuals agent can run a rule set instead of, or on top
+of, its one typed trade: `if` all or any of 1 to 6 conditions, `then` one
+action, first match wins, with a cooldown and a daily action budget. Every
+action still goes through the signed mandate, the risk checks and
+Liquidation Guard, and a stop only ever tightens.
+
+```python
+rules = {
+    "rules": [
+        {"if": {"all": [{"metric": "position", "op": "eq", "value": "flat"},
+                        {"metric": "move_24h_pct", "op": "lte", "value": -8}]},
+         "then": {"action": "open", "side": "long", "size_usd": 200}},
+        {"if": {"any": [{"metric": "roi_pct", "op": "gte", "value": 25}]},
+         "then": {"action": "reduce", "fraction": 0.5}},
+    ],
+    "guards": {"cooldown_secs": 900, "max_actions_per_day": 12},
+}
+ponk.validate_custom_rules("perps", rules, direction="both")   # creates nothing
+ponk.set_perp_agent_rules(agent_id, rules)                      # or None to remove
+ponk.preview_perp_agent(coin="BTC", direction="both", leverage=3,
+                        capital_usd="500", stop_loss_pct="3", rules=rules)
+```
+
+Jupiter order rules (`order_rules`, `create_order_rule`, `update_order_rule`,
+`delete_order_rule`) watch a mint and, when the condition holds, prepare the
+orders and send the owner a link that signs exactly those in their own
+wallet. A rule never places an order itself.
+
+### The hedged LP agent (not enabled for accounts yet)
+
+An LP agent with a linked Perpetuals agent that shorts its volatile token on
+Hyperliquid. Built and switched off: `hedge_preview`, `hedge`, `set_hedge`
+and `hedge_off` answer `PonkNotFoundError` (404) until Ponk turns it on.
+
+```python
+p = ponk.hedge_preview(dex="meteora_dlmm", pool_address=pool, capital_usd=1000)
+if p.eligible:
+    print(p.coin, p.hedge_size, p.hedge_usd, p.margin_needed_usd, p.funding_for_short)
+```
 
 ## Chains on the boards and trackers
 
@@ -559,6 +632,14 @@ if m is not None:
 | `perp_parse(text)` | `POST /public/perp/parse` | nothing |
 | `perp_agents()` / `perp_agent(id)` | `GET /v1/perp-agents`, `/{id}` | `read` |
 | `perp_agent_balances(id)` / `perp_agent_ledger(id)` / `perp_agent_decisions(id)` / `perp_agent_exit_card(id)` | `GET /v1/perp-agents/{id}/balances`, `/ledger`, `/decisions`, `/exit-card` | `read` |
+| `perp_agent_rules(id)` / `set_perp_agent_rules(id, rules)` | `GET`/`PUT /v1/perp-agents/{id}/rules` (switched off for accounts: 404) | `read` / `trade` |
+| `validate_custom_rules(target, config, direction=, max_position_usd=)` | `POST /v1/custom-rules/validate` | `read` |
+| `order_rules()` / `create_order_rule(name, config)` / `update_order_rule(id, ...)` / `delete_order_rule(id)` | `/v1/order-rules` (switched off for accounts: 404) | `read` / `trade` |
+| `hedge_preview(...)` / `hedge(id)` / `set_hedge(id, ...)` / `hedge_off(id)` | `/v1/agents/hedge/preview`, `/v1/agents/{id}/hedge` (not enabled for accounts yet: 404) | `read` / `trade` |
+| `perp_sol_fund_prepare(id, asset=, amount=)` / `perp_sol_fund_submit(id, funding_id=, signed_transaction=)` | `POST /perp-agents/{id}/fund/solana/prepare`, `/submit` | wallet session |
+| `perp_sol_fundings(id)` / `perp_sol_payouts(id)` | `GET /perp-agents/{id}/fund/solana`, `/payouts/solana` | wallet session |
+| `exit_fee(id)` / `agent_exit_card(id)` | `GET /agents/{id}/exit-fee`, `/exit-card` | wallet session |
+| `position_close_card(signature)` | `GET /positions/close-card/{signature}` | wallet session |
 | `preview_perp_agent(...)` | `POST /v1/perp-agents/preview` | `read` |
 | `create_perp_agent(...)` | `POST /v1/perp-agents` | `trade` |
 | `perp_say(text, confirm=False, confirmation_text=None)` | `POST /v1/perp-agents/say` | `trade` |
@@ -728,7 +809,21 @@ agent that has opened a position pays an exit fee on what leaves (lower for a
 wallet holding $PONK), taken in kind in the same run, on every chain, for agents created in the app and through the API
 alike; an agent that never opened a position pays none
 (`ponk.EXIT_FEE_BPS`, `ponk.EXIT_FEE_HOLDER_BPS`, `agent.exit_fee_bps`,
-`perks.exit_fee`). There is no charge for a key, for a call or for
+`perks.exit_fee`, and `exit_fee(agent_id)` with a wallet session, which
+states the owner's tier).
+
+Two $PONK holder tiers, which do not stack: 1,000,000 PONK takes 10% off
+every agent fee, 5,000,000 PONK takes 20% off (`ponk.PONK_TIERS`,
+`ponk.PONK_TIER_THRESHOLDS`, and the `_HOLDER_` and `_HOLDER_5M_` rate
+constants). The perks read says where a wallet stands:
+
+```python
+perks = ponk.ponk_perks(wallet)
+print(perks.tier)                                   # none, 1m or 5m
+if perks.next_tier:
+    print(perks.next_tier.shortfall_ui, "PONK to", perks.next_tier.tier)
+print(perks.managed_agent_fee.rate_for("5m").percent)
+``` There is no charge for a key, for a call or for
 depositing. The exact rates are shown at the confirm step and returned by the
 fields above; read them there rather than from this page.
 
