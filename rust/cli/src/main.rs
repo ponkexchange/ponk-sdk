@@ -14,15 +14,18 @@
 //! * `PONK_API_KEY`  the `ponk_live_...` key from Settings, API keys. Needed
 //!   by `agents`, `agent <uuid>`, `create-agent`, `create-evm-agent`,
 //!   `wallet`, `pause`, `resume`, `withdraw`, `exit`, `open-cost`, `plan`,
-//!   `start-plan`, `evm-fleet`, `feed-prefs`, `whoami` and every
-//!   `perpetuals` command but `perpetuals markets` and `perpetuals plan`. The
-//!   pool, chain, Perpetuals markets and leaderboard reads and `fund-link`
-//!   need none.
+//!   `start-plan`, `evm-fleet`, `feed-prefs`, `whoami`, `pay-agent`,
+//!   `payments`, `payment`, `pay` and every `perpetuals` command but
+//!   `perpetuals markets` and `perpetuals plan`. The pool, chain, Perpetuals
+//!   markets and leaderboard reads, `fund-link` and the Ponkfolio wallet reads
+//!   (`networks`, `wallet <chain:address>...`, `swap-quote`, `swap-status`)
+//!   need none; the wallet reads never send the key.
 //! * `PONK_API_URL`  the API base, default `https://ponk.exchange/api`.
 //! * `PONK_WEB_URL`  the web origin for the two app-served boards, only when
 //!   it is not the API base minus `/api` (local development).
 
 mod perpetuals;
+mod ponkfolio;
 mod table;
 
 use anyhow::{bail, Context, Result};
@@ -281,9 +284,99 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// An agent's own wallet: its deposit address, balance, what the first
-    /// open needs, and its mandate status.
-    Wallet { id: String },
+    /// `ponk wallet <agent id>`: an agent's own wallet, its deposit address,
+    /// balance, what the first open needs, and its mandate status.
+    /// `ponk wallet <chain:address>...`: balances of any wallets on the
+    /// Ponkfolio networks, priced in USD (up to 40 entries, no key; chains
+    /// from `ponk networks`).
+    Wallet {
+        #[arg(required = true)]
+        args: Vec<String>,
+    },
+    /// Every network the Ponkfolio wallet holds: its chain id, gas coin, and
+    /// whether Ponk reads balances, swaps and bridges there. No key needed.
+    Networks,
+    /// Quote a swap on the Ponkfolio wallet's networks, same-chain or across
+    /// chains. AMOUNT is base units of TOKEN_IN. Reads only: nothing is
+    /// prepared or signed. No key needed.
+    SwapQuote {
+        /// The chain the input is spent on.
+        chain: String,
+        /// The input token's address, or native.
+        token_in: String,
+        /// The output token's address, or native.
+        token_out: String,
+        /// Base units of TOKEN_IN.
+        amount_in: String,
+        /// Receive on another chain (a LI.FI quote).
+        #[arg(long)]
+        to_chain: Option<String>,
+        /// 0 to 10000; the server default is 50.
+        #[arg(long)]
+        slippage_bps: Option<u16>,
+        /// The paying wallet (required from Bitcoin).
+        #[arg(long)]
+        wallet: Option<String>,
+        /// The receiver on --to-chain when it is another kind of chain.
+        #[arg(long)]
+        to_address: Option<String>,
+    },
+    /// Where a cross-chain (LI.FI) swap is: pending, done, partial, refunded
+    /// or failed. No key needed.
+    SwapStatus {
+        /// The quote id the swap was prepared from.
+        quote_id: String,
+        /// The source transaction the wallet sent.
+        hash: String,
+    },
+    /// The Payments agent (Ponkfolio): its wallets, balances, signed limits
+    /// and this month's spending.
+    PayAgent,
+    /// The Payments agent's Activity log, newest first.
+    Payments {
+        /// pending_approval, paying, paid, refused, declined, failed, unknown
+        /// or expired.
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
+    /// One payment as it is now.
+    Payment { id: String },
+    /// Pay in USDC from the Payments agent, inside the limits its owner
+    /// signed: an x402 --url, or --to with --amount-usd. Sent at once and
+    /// cannot be reversed, so it needs --confirm. Over the limits it waits
+    /// for the owner's approval in the Ponkfolio app.
+    Pay {
+        /// An x402 resource (https).
+        #[arg(long)]
+        url: Option<String>,
+        /// With --url: GET (default) or POST.
+        #[arg(long)]
+        method: Option<String>,
+        /// With --url and POST: the request body.
+        #[arg(long)]
+        body: Option<String>,
+        /// A Solana or Base address to pay.
+        #[arg(long)]
+        to: Option<String>,
+        /// With --to: USDC to pay.
+        #[arg(long)]
+        amount_usd: Option<f64>,
+        /// With --to: solana or base, read from the address when left out.
+        #[arg(long)]
+        chain: Option<String>,
+        /// The payee or purpose, shown to the owner.
+        #[arg(long)]
+        label: Option<String>,
+        /// Your id for this payment: the same key again answers the first
+        /// payment instead of paying twice.
+        #[arg(long)]
+        idempotency_key: Option<String>,
+        /// Required: a payment is sent at once and cannot be reversed.
+        #[arg(long)]
+        confirm: bool,
+    },
     /// The ponk.exchange link where your own wallets fund agents and sign
     /// for them. Signs nothing and needs no key.
     FundLink {
@@ -448,13 +541,65 @@ async fn run(cli: Cli) -> Result<()> {
             )
             .await
         }
-        Cmd::Wallet { id } => wallet(&cli, id).await,
+        Cmd::Wallet { args } => match wallet_args(args)? {
+            WalletArgs::Agent(id) => wallet(&cli, id).await,
+            WalletArgs::Portfolio(entries) => ponkfolio::portfolio(&cli, entries).await,
+        },
         Cmd::FundLink { ids, chain, lamports } => fund_link(ids, chain.as_deref(), *lamports),
         Cmd::EvmFleet => evm_fleet(&cli).await,
         Cmd::Plan { text, shape, one_sided } => plan(&cli, text, shape.as_deref(), one_sided.as_deref()).await,
         Cmd::StartPlan { id } => start_plan(&cli, id).await,
         Cmd::Exit { id, confirm } => exit(&cli, id, *confirm).await,
+        Cmd::Networks => ponkfolio::networks(&cli).await,
+        Cmd::SwapQuote { chain, token_in, token_out, amount_in, to_chain, slippage_bps, wallet, to_address } => {
+            let q = ponk::SwapQuoteRequest {
+                slippage_bps: *slippage_bps,
+                to_chain: to_chain.clone(),
+                wallet: wallet.clone(),
+                to_address: to_address.clone(),
+                ..ponk::SwapQuoteRequest::new(chain.as_str(), token_in.as_str(), token_out.as_str(), amount_in.as_str())
+            };
+            ponkfolio::swap_quote(&cli, &q).await
+        }
+        Cmd::SwapStatus { quote_id, hash } => ponkfolio::swap_status(&cli, quote_id, hash).await,
+        Cmd::PayAgent => ponkfolio::pay_agent(&cli).await,
+        Cmd::Payments { status, limit } => ponkfolio::payments(&cli, status.as_deref(), *limit).await,
+        Cmd::Payment { id } => ponkfolio::payment(&cli, id).await,
+        Cmd::Pay { url, method, body, to, amount_usd, chain, label, idempotency_key, confirm } => {
+            let req = ponk::PayRequest {
+                url: url.clone(),
+                method: method.clone(),
+                body: body.clone(),
+                to: to.clone(),
+                amount_usd: *amount_usd,
+                chain: chain.clone(),
+                label: label.clone(),
+                idempotency_key: idempotency_key.clone(),
+            };
+            ponkfolio::pay(&cli, &req, *confirm).await
+        }
         Cmd::Perpetuals(cmd) => perpetuals::run(&cli, cmd).await,
+    }
+}
+
+/// What `ponk wallet` was given: one agent id, or `chain:address` entries.
+#[derive(Debug, PartialEq)]
+enum WalletArgs<'a> {
+    Agent(&'a str),
+    Portfolio(&'a [String]),
+}
+
+/// An agent id never contains a colon and a portfolio entry always does, so
+/// the two forms cannot be confused; a mix is refused.
+fn wallet_args(args: &[String]) -> Result<WalletArgs<'_>> {
+    let entries = args.iter().filter(|a| a.contains(':')).count();
+    match (args.len(), entries) {
+        (1, 0) => Ok(WalletArgs::Agent(&args[0])),
+        (n, e) if n > 0 && e == n => Ok(WalletArgs::Portfolio(args)),
+        _ => bail!(
+            "ponk wallet takes one agent id, or chain:address entries (for example \
+             solana:<address> base:0x...), not both"
+        ),
     }
 }
 
@@ -1976,6 +2121,20 @@ async fn whoami(cli: &Cli) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wallet_takes_one_agent_id_or_only_chain_address_entries() {
+        let one = vec!["0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b".to_string()];
+        assert_eq!(wallet_args(&one).unwrap(), WalletArgs::Agent("0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b"));
+        let entries = vec!["solana:GYdJ".to_string(), "base:0x11".to_string()];
+        assert_eq!(wallet_args(&entries).unwrap(), WalletArgs::Portfolio(&entries));
+        let single = vec!["bitcoin:bc1q".to_string()];
+        assert_eq!(wallet_args(&single).unwrap(), WalletArgs::Portfolio(&single));
+        let mixed = vec!["0190a1b2".to_string(), "solana:GYdJ".to_string()];
+        assert!(wallet_args(&mixed).is_err());
+        let two_ids = vec!["a".to_string(), "b".to_string()];
+        assert!(wallet_args(&two_ids).is_err());
+    }
 
     #[test]
     fn perks_print_the_tier_the_next_tier_and_each_rate() {

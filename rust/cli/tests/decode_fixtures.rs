@@ -165,3 +165,35 @@ fn the_dlmm_pool_page_decodes_from_its_envelope() {
     // The venue's apr is percent per DAY and decodes untouched.
     assert_eq!(p.apr, Some(0.065));
 }
+
+/// ponk-dex routes/portfolio.rs over `ponk_core_types::PortfolioReport`
+/// (camelCase), inside the dex's `{"data": ...}` envelope: what `ponk wallet
+/// <chain:address>...` renders (0.22.0).
+#[test]
+fn a_wallet_portfolio_decodes_with_an_unknown_total() {
+    let v: serde_json::Value = serde_json::from_str(&fixture("wallet_portfolio.json")).unwrap();
+    let p: ponk::WalletPortfolio = serde_json::from_value(v["data"].clone()).unwrap();
+    assert!(p.total_usd.is_none());
+    assert_eq!(p.balances.len(), 3);
+    assert_eq!(p.balances[2].unconfirmed_sats.as_deref(), Some("-20000"));
+    assert_eq!(p.chain_status("tron").unwrap().status.as_deref(), Some("unsupported"));
+}
+
+/// ponk-dex lifi.rs `map_quote`: what `ponk swap-quote` renders (0.22.0).
+#[test]
+fn a_lifi_swap_quote_decodes() {
+    let v: serde_json::Value = serde_json::from_str(&fixture("swap_quote_lifi.json")).unwrap();
+    let q: ponk::SwapQuote = serde_json::from_value(v["data"].clone()).unwrap();
+    assert_eq!(q.engine.as_deref(), Some("lifi"));
+    assert_eq!(q.best().unwrap().min_amount_out.as_deref(), Some("98914940"));
+}
+
+/// apps/api/src/routes/pay.rs `PayRequestView` rows inside `{"items": [...]}`:
+/// what `ponk payments` renders (0.22.0).
+#[test]
+fn the_payments_log_decodes() {
+    let v: serde_json::Value = serde_json::from_str(&fixture("payments.json")).unwrap();
+    let rows: Vec<ponk::Payment> = serde_json::from_value(v["items"].clone()).unwrap();
+    assert_eq!(rows[0].status.as_deref(), Some("pending_approval"));
+    assert_eq!(rows[1].network_fee.as_ref().unwrap().amount, Some(0.0));
+}

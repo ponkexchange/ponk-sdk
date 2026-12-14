@@ -3,6 +3,55 @@
 Both clients carry the same version from 0.4.0 on. Python lives in
 `python/ponk/_version.py`, Rust in `rust/Cargo.toml`.
 
+## 0.22.0
+
+The Ponkfolio wallet and its Payments agent, in both clients and the CLI.
+
+- **Wallet data plane, no key.** These routes are public and the clients
+  never send the API key on them (`/dex/...`, `{"data": ...}` unwrapped):
+  `wallet_networks` (`GET /dex/networks`: every network the wallet holds,
+  its chain id, gas coin, and whether balances, swaps and bridges work
+  there), `wallet_portfolio` (`GET /dex/portfolio?wallets=`: up to 40
+  `chain:address` entries across Solana, Bitcoin and the EVM networks,
+  priced in USD, with a per-chain status), `swap_quote` (`GET /dex/quote`:
+  same-chain through Ponk's router, cross-chain through LI.FI with
+  `to_chain`), `prepare_swap` (`POST /dex/swap/prepare`: the unsigned
+  transaction, EVM steps or PSBT for the caller's own wallet; the SDK never
+  signs or broadcasts) and `swap_status` (`GET /dex/swap/status`: a LI.FI
+  swap's state). Models `WalletNetwork`, `WalletToken`, `WalletBalance`,
+  `WalletChainStatus`, `WalletPortfolio`, `SwapQuote`, `SwapRoute`,
+  `SwapHop`, `SwapNetworkFee`, `SwapPlatformFee`, `SwapLifiRoute`,
+  `SwapLifiFee`, `PreparedSwap`, `SwapEvmStep`, `SwapSimulation`,
+  `SwapTracking`, `SwapStatus`, `SwapLeg`. Rust request types
+  `SwapQuoteRequest`, `PrepareSwapRequest`.
+- **A null is not a zero.** `WalletPortfolio.total_usd` and a balance's
+  `usd_value` stay `None` when the server could not price them;
+  `unconfirmed_sats` on a Bitcoin row is a signed string, as sent.
+- **Payments agent (API key).** `payments_agent` (`GET /v1/pay/agent`,
+  `None` when the account has none), `pay` (`POST /v1/pay`: an x402 URL, or
+  an address with a USDC amount; the chain is read from the address when left
+  out), `list_payments(status, limit)` (`GET /v1/pay/requests`) and
+  `get_payment(id)` (`GET /v1/pay/requests/{id}`). `pay` sends real USDC at
+  once inside the limits the owner signed, so it requires `confirm=True`
+  (Rust: `confirm: true`); without it the client refuses and sends nothing.
+  A malformed request is refused client-side the same way. Over the limits a
+  payment waits for the owner's approval in the Ponkfolio app
+  (`needs_approval()`); an `unknown` outcome is read before anything is
+  retried. Approving, declining, limits and withdrawals stay in the app.
+  Models `PayAgent`, `PayWallets`, `PayBalances`, `PayLimits`, `PayPayee`,
+  `PayResult`, `PayResponse`, `Payment`, `PayNetworkFee` (Rust adds
+  `PaySolBalances`, `PayBaseBalances`, `PayWithdrawal`, `PayRequest`).
+- **Webhooks.** `EVENT_KINDS` lists `payment_approval`, `payment_paid` and
+  `payment_refused`.
+- **Errors.** The error envelope's `details` is kept: Python
+  `PonkAPIError.details`, Rust `ApiError::details()`. A swap refused by
+  its risk checks (422 `risk_rejected`) carries its checks and simulation
+  there, a moved price (409 `price_moved`) the new minimum.
+- **CLI.** `ponk networks`, `ponk wallet <chain:address>...` (the agent form
+  `ponk wallet <id>` is unchanged; the two cannot be mixed), `ponk
+  swap-quote`, `ponk swap-status`, `ponk pay-agent`, `ponk payments
+  [--status] [--limit]`, `ponk payment <id>` and `ponk pay ... --confirm`.
+
 ## 0.21.0
 
 Parity with the live API, in both clients and the CLI.

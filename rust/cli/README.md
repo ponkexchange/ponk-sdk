@@ -48,7 +48,31 @@ ponk whoami                        what the key is allowed to do
 ponk perks <wallet>                $PONK holder tier (1M PONK: 10% off, 5M:
                                    20% off), PONK to the next tier, and each
                                    fee per tier; no key needed
+ponk networks                      every Ponkfolio network: chain id, gas
+                                   coin, balances, swaps, bridges; no key
+ponk wallet <chain:address>...     balances of any wallets on those networks,
+                                   priced in USD (up to 40); no key
+ponk swap-quote <chain> <in> <out> <amount base units> [--to-chain c]
+  [--slippage-bps n] [--wallet a] [--to-address a]
+                                   routes and minimum received; reads only
+ponk swap-status <quote id> <hash> a cross-chain swap's state; no key
+ponk pay-agent                     the Payments agent: wallets, balances,
+                                   signed limits, this month's spending
+ponk payments [--status s] [--limit n]
+                                   its Activity log, newest first
+ponk payment <id>                  one payment as it is now
+ponk pay (--url u | --to a --amount-usd n) [--label l]
+  [--idempotency-key k] --confirm  pay in USDC inside the owner's limits;
+                                   without --confirm nothing is sent
 ```
+
+`ponk wallet <id>` still reads an agent's own wallet: an agent id has no
+colon and a portfolio entry always has one, and a mix of the two is refused.
+The wallet reads (`networks`, `wallet <chain:address>`, `swap-quote`,
+`swap-status`) never send the key. `ponk pay` sends real USDC at once; over
+the owner's limits it waits for approval in the Ponkfolio app, and an
+OUTCOME UNKNOWN is read with `ponk payment <id>` before anything is sent
+again. Approving, declining and limits stay in the app.
 
 On the EVM chains (`ethereum`, `arbitrum`, `base`, `bsc`, `robinhood`, `elysium`):
 

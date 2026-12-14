@@ -1,0 +1,12 @@
+{
+  "id": "0293b2c4-1111-7aaa-8bbb-000000000002",
+  "status": "pending_approval",
+  "reason": null,
+  "approvalReason": "over_cap",
+  "amountUsd": 250.0,
+  "chain": "solana",
+  "payee": "GYdJRSHcQxmPDVxEoXgJh8FoM6qKyFv6YjZcDqsXWvbK",
+  "label": "Vercel",
+  "signature": null,
+  "response": null
+}

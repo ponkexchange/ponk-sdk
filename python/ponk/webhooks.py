@@ -78,6 +78,10 @@ EVENT_KINDS = (
     "mandate_expiring",
     "mandate_expired",
     "alert_rule",
+    # The Payments agent (Ponkfolio), 0.22.0. `data` carries the request id.
+    "payment_approval",  # a payment waits for the owner's approval in the app
+    "payment_paid",  # a payment was paid on chain
+    "payment_refused",  # refused, failed, expired or outcome unknown (`data.status`)
 )
 
 

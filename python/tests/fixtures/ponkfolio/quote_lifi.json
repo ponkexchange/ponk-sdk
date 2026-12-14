@@ -1,0 +1,95 @@
+{
+  "data": {
+    "id": "5f0c2b1e-8a3d-4c6e-9b7f-1a2b3c4d5e6f",
+    "engine": "lifi",
+    "chain": "solana",
+    "toChain": "base",
+    "crossChain": true,
+    "tokenIn": {
+      "chain": "solana",
+      "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "symbol": "USDC",
+      "name": "USD Coin",
+      "decimals": 6,
+      "logoUri": "https://example.test/usdc.png",
+      "verified": true,
+      "tags": [],
+      "warnings": []
+    },
+    "tokenOut": {
+      "chain": "base",
+      "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "symbol": "USDC",
+      "name": "USD Coin",
+      "decimals": 6,
+      "logoUri": "https://example.test/usdc.png",
+      "verified": true,
+      "tags": [],
+      "warnings": []
+    },
+    "amountIn": "100000000",
+    "slippageBps": 50,
+    "routes": [
+      {
+        "venue": "LI.FI",
+        "label": "Mayan",
+        "hops": [
+          {
+            "venue": "Mayan",
+            "market": null,
+            "tokenIn": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "portionBps": 10000
+          }
+        ],
+        "amountOut": "99412000",
+        "minAmountOut": "98914940",
+        "priceImpactBps": null,
+        "fee": {
+          "gasUnits": "~250000",
+          "gasCostNative": "0.000105",
+          "gasCostUsd": 0.02,
+          "priorityFeeLamports": null,
+          "networkFeeNative": "0.000105",
+          "networkFeeUsd": 0.02
+        },
+        "lifi": {
+          "tool": "mayan",
+          "toolName": "Mayan",
+          "toolLogo": "https://example.test/mayan.png",
+          "bridge": "Mayan",
+          "crossChain": true,
+          "executionDurationSec": 45.0,
+          "approvalAddress": null,
+          "fees": [
+            {
+              "name": "LIFI Fixed Fee",
+              "amount": "0.25",
+              "symbol": "USDC",
+              "amountUsd": 0.25,
+              "percentage": 0.0025,
+              "included": true
+            },
+            {
+              "name": "Relayer fee",
+              "amount": "0.001",
+              "symbol": "SOL",
+              "amountUsd": 0.15,
+              "percentage": null,
+              "included": false
+            }
+          ],
+          "feesNotIncludedUsd": 0.15,
+          "fromAmountUsd": 100.0,
+          "toAmountUsd": 99.41,
+          "ponkFeeBps": 20,
+          "ponkFeeUsd": 0.2
+        }
+      }
+    ],
+    "bestIndex": 0,
+    "fetchedAt": "2026-12-13T10:00:00+00:00",
+    "ttlMs": 60000,
+    "walletBound": true
+  }
+}

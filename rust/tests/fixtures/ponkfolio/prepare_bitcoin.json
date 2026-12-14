@@ -1,0 +1,26 @@
+{
+  "data": {
+    "kind": "bitcoin",
+    "psbtHex": "70736274ff01",
+    "to": "bc1qdeposit0000000000000000000000000000000",
+    "valueSats": "150000",
+    "simulation": {
+      "status": "skipped",
+      "detail": "Bitcoin transactions are checked by the wallet before signing",
+      "logs": []
+    },
+    "lifi": {
+      "quoteId": "5f0c2b1e-8a3d-4c6e-9b7f-1a2b3c4d5e6f",
+      "fromChain": "bitcoin",
+      "toChain": "ethereum",
+      "crossChain": true,
+      "tool": "thorswap",
+      "toolName": "THORSwap",
+      "bridge": "THORSwap",
+      "executionDurationSec": 12.0,
+      "toAddress": "0x1111111111111111111111111111111111111111",
+      "minAmountOut": "98914940",
+      "statusPath": "/api/dex/swap/status?quoteId=5f0c2b1e-8a3d-4c6e-9b7f-1a2b3c4d5e6f&hash="
+    }
+  }
+}

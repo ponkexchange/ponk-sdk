@@ -1,0 +1,31 @@
+{
+  "data": {
+    "state": "done",
+    "lifiStatus": "DONE",
+    "substatus": "COMPLETED",
+    "message": null,
+    "tool": "across",
+    "sending": {
+      "chain": "base",
+      "txHash": "0xabababababababababababababababababababababababababababababababab",
+      "txLink": "https://basescan.org/tx/0xabababababababababababababababababababababababababababababababab",
+      "amount": "100000000",
+      "amountDecimal": "100",
+      "symbol": "USDC",
+      "tokenAddress": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+    },
+    "receiving": {
+      "chain": "arbitrum",
+      "txHash": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "txLink": "https://arbiscan.io/tx/0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "amount": "99412000",
+      "amountDecimal": "99.412",
+      "symbol": "USDC",
+      "tokenAddress": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
+    },
+    "explorerLink": "https://scan.li.fi/tx/0xabababababababababababababababababababababababababababababababab",
+    "fromChain": "base",
+    "toChain": "arbitrum",
+    "crossChain": true
+  }
+}

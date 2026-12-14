@@ -1,0 +1,16 @@
+{
+  "id": "0193b2c4-1111-7aaa-8bbb-000000000001",
+  "status": "paid",
+  "reason": null,
+  "approvalReason": null,
+  "amountUsd": 0.05,
+  "chain": "base",
+  "payee": "0x2222222222222222222222222222222222222222",
+  "label": "Weather API",
+  "signature": "0xefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": "{\"temp\":21}"
+  }
+}

@@ -150,10 +150,18 @@ pub mod perpetuals;
 pub mod webhooks;
 
 pub use client::{
-    CallsFeedQuery, Client, ClientBuilder, OpenCostQuery, SocialStream, WalletFeedQuery,
-    XFeedQuery, DEFAULT_BASE_URL, DEFAULT_FUND_TIMEOUT, DEFAULT_TIMEOUT, JUPITER_SESSION_HEADER,
+    CallsFeedQuery, Client, ClientBuilder, OpenCostQuery, PayRequest, PrepareSwapRequest,
+    SocialStream, SwapQuoteRequest, WalletFeedQuery, XFeedQuery, DEFAULT_BASE_URL,
+    DEFAULT_FUND_TIMEOUT, DEFAULT_TIMEOUT, JUPITER_SESSION_HEADER, MAX_PORTFOLIO_WALLETS,
 };
 pub use error::{ApiError, Error, ErrorKind};
+pub use models::{
+    PayAgent, PayBalances, PayBaseBalances, PayLimits, PayNetworkFee, PayPayee, PayResponse,
+    PayResult, PaySolBalances, PayWallets, PayWithdrawal, Payment, PreparedSwap, SwapEvmStep,
+    SwapHop, SwapLeg, SwapLifiFee, SwapLifiRoute, SwapNetworkFee, SwapPlatformFee, SwapQuote,
+    SwapRoute, SwapSimulation, SwapStatus, SwapTracking, WalletBalance, WalletChainStatus,
+    WalletNetwork, WalletPortfolio, WalletToken,
+};
 pub use models::{
     PerpAccount, PerpAgent, PerpAgentConfig, PerpAgentRow, PerpBalances, PerpBoard, PerpBook,
     PerpBookMarket, PerpBookRow, PerpCandle, PerpCandles, PerpCreated, PerpDecision,

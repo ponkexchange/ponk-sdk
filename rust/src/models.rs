@@ -6739,3 +6739,520 @@ pub struct HedgeSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capital_usd: Option<f64>,
 }
+
+// 0.22.0: the Ponkfolio wallet data plane (`/dex/...`, no key) and the
+// Payments agent (`/v1/pay...`, API key). Both serialize camelCase.
+
+/// One network the Ponkfolio wallet holds and what Ponk's public reads and
+/// swap path do there ([`Client::wallet_networks`](crate::Client::wallet_networks)).
+///
+/// `kind` is `solana`, `evm` or `bitcoin`; `evm_chain_id` the EIP-155 number
+/// on an EVM network; `aliases` the other names the wallet calls accept.
+/// `router` is who quotes a same-chain swap (`ponk` or `lifi`), `None` where
+/// there is no same-chain swap (Bitcoin to Bitcoin is a send).
+/// `quote_gas_coin_as` is `native`, or the token address the gas coin is
+/// quoted by where it differs (Arc's USDC, by its ERC-20 view in 6 decimals).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WalletNetwork {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub kind: Option<String>,
+    pub evm_chain_id: Option<u64>,
+    pub aliases: Vec<String>,
+    pub native_symbol: Option<String>,
+    pub native_decimals: Option<u8>,
+    pub explorer_url: Option<String>,
+    pub portfolio: Option<bool>,
+    pub same_chain_swap: Option<bool>,
+    pub cross_chain: Option<bool>,
+    pub router: Option<String>,
+    pub quote_gas_coin_as: Option<String>,
+}
+
+/// A token as the wallet data plane names it. `address` is `native` for a
+/// chain's gas coin (and for BTC).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WalletToken {
+    pub chain: Option<String>,
+    pub address: Option<String>,
+    pub symbol: Option<String>,
+    pub name: Option<String>,
+    pub decimals: Option<u8>,
+    pub logo_uri: Option<String>,
+    pub verified: Option<bool>,
+    pub tags: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// One holding of one wallet on one chain.
+///
+/// `amount` is base units as a string. `usd_value` is `None` when the token
+/// could not be priced: unknown, never zero. On a Bitcoin row `amount` is the
+/// CONFIRMED balance in sats and `unconfirmed_sats` the net still in the
+/// mempool, a signed integer string (negative while a spend is pending),
+/// never added to `amount` or the totals.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WalletBalance {
+    pub chain: Option<String>,
+    pub wallet: Option<String>,
+    pub token: Option<WalletToken>,
+    pub amount: Option<String>,
+    pub usd_value: Option<f64>,
+    pub unconfirmed_sats: Option<String>,
+}
+
+/// How one requested chain was read: `ok`, `native_only` (only the gas coin;
+/// `reason` says why), `unavailable` or `unsupported`.
+/// `unpriced_tokens_omitted` counts tokens left out for having no price.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WalletChainStatus {
+    pub chain: Option<String>,
+    pub status: Option<String>,
+    pub reason: Option<String>,
+    pub unpriced_tokens_omitted: Option<u64>,
+}
+
+/// Every balance of the wallets asked about
+/// ([`Client::wallet_portfolio`](crate::Client::wallet_portfolio)).
+///
+/// `total_usd` is `None` when no balance of the engine's chains could be
+/// priced: unknown, never zero, never a partial sum. `by_chain` and
+/// `by_protocol` are USD sums (`wallet` for plain holdings). `chains` has one
+/// entry per requested chain; an unknown chain is an `unsupported` entry.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WalletPortfolio {
+    pub total_usd: Option<f64>,
+    pub balances: Vec<WalletBalance>,
+    pub by_chain: std::collections::BTreeMap<String, f64>,
+    pub by_protocol: std::collections::BTreeMap<String, f64>,
+    pub claimable_fees_usd: Option<f64>,
+    pub chains: Vec<WalletChainStatus>,
+    /// Fields added after this version.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl WalletPortfolio {
+    /// The read status of `chain`, or `None` when it was not asked for.
+    pub fn chain_status(&self, chain: &str) -> Option<&WalletChainStatus> {
+        self.chains.iter().find(|c| c.chain.as_deref() == Some(chain))
+    }
+}
+
+/// One hop of a route.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwapHop {
+    pub venue: Option<String>,
+    pub market: Option<String>,
+    pub token_in: Option<String>,
+    pub token_out: Option<String>,
+    pub portion_bps: Option<u32>,
+}
+
+/// The network's cost of a route. Native amounts are whole-token decimal
+/// strings; `None` is unknown, never zero.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwapNetworkFee {
+    pub gas_units: Option<String>,
+    pub gas_cost_native: Option<String>,
+    pub gas_cost_usd: Option<f64>,
+    pub priority_fee_lamports: Option<String>,
+    pub network_fee_native: Option<String>,
+    pub network_fee_usd: Option<f64>,
+}
+
+/// Ponk's fee folded into a route, already out of `amount_out`. `amount` is
+/// base units of `mint`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwapPlatformFee {
+    pub amount: Option<String>,
+    pub bps: Option<u16>,
+    pub mint: Option<String>,
+}
+
+/// One fee LI.FI lists. `included` fees are already out of `amount_out`;
+/// the others are paid on top. `amount` is whole tokens of `symbol`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwapLifiFee {
+    pub name: Option<String>,
+    pub amount: Option<String>,
+    pub symbol: Option<String>,
+    pub amount_usd: Option<f64>,
+    pub percentage: Option<f64>,
+    pub included: Option<bool>,
+}
+
+/// What a LI.FI route carries beside the common route fields.
+/// `approval_address` is the spender an ERC-20 input approves.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwapLifiRoute {
+    pub tool: Option<String>,
+    pub tool_name: Option<String>,
+    pub tool_logo: Option<String>,
+    pub bridge: Option<String>,
+    pub cross_chain: Option<bool>,
+    pub execution_duration_sec: Option<f64>,
+    pub approval_address: Option<String>,
+    pub fees: Vec<SwapLifiFee>,
+    pub fees_not_included_usd: Option<f64>,
+    pub from_amount_usd: Option<f64>,
+    pub to_amount_usd: Option<f64>,
+    pub ponk_fee_bps: Option<u16>,
+    pub ponk_fee_usd: Option<f64>,
+}
+
+/// One way to fill a quote. `amount_out` and `min_amount_out` are base units
+/// of the output, net of any platform fee; `min_amount_out` is what the
+/// transaction guarantees after slippage. `price_impact_bps` is `None` on a
+/// LI.FI route with no USD values to measure it. `raw` is the venue's own
+/// payload, opaque to a client.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwapRoute {
+    pub venue: Option<String>,
+    pub label: Option<String>,
+    pub hops: Vec<SwapHop>,
+    pub amount_out: Option<String>,
+    pub min_amount_out: Option<String>,
+    pub price_impact_bps: Option<i64>,
+    pub fee: Option<SwapNetworkFee>,
+    pub platform_fee: Option<SwapPlatformFee>,
+    pub raw: Option<serde_json::Value>,
+    pub lifi: Option<SwapLifiRoute>,
+    /// Fields added after this version.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// A stored quote ([`Client::swap_quote`](crate::Client::swap_quote)).
+///
+/// `id` is what [`Client::prepare_swap`](crate::Client::prepare_swap) and
+/// [`Client::swap_status`](crate::Client::swap_status) take. `engine` is
+/// `lifi` on a LI.FI quote, `None` on Ponk's own router; `to_chain` and
+/// `cross_chain` are set on a LI.FI quote. The quote expires `ttl_ms` after
+/// `fetched_at`; a prepare after that answers 410 `quote_expired`.
+/// `wallet_bound` (LI.FI) is true when the quote was taken for the paying
+/// wallet and its receiving address.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwapQuote {
+    pub id: Option<String>,
+    pub engine: Option<String>,
+    pub chain: Option<String>,
+    pub to_chain: Option<String>,
+    pub cross_chain: Option<bool>,
+    pub token_in: Option<WalletToken>,
+    pub token_out: Option<WalletToken>,
+    pub amount_in: Option<String>,
+    pub slippage_bps: Option<u16>,
+    pub routes: Vec<SwapRoute>,
+    pub best_index: Option<usize>,
+    pub fetched_at: Option<String>,
+    pub ttl_ms: Option<u64>,
+    pub wallet_bound: Option<bool>,
+    /// Fields added after this version.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl SwapQuote {
+    /// `routes[best_index]`, or `None` when the quote names none.
+    pub fn best(&self) -> Option<&SwapRoute> {
+        self.best_index.and_then(|i| self.routes.get(i))
+    }
+}
+
+/// The check run before handing back a transaction: `status` `ok`, `failed`
+/// or `skipped`; `reason` on a failure is `no_sol_for_fees`,
+/// `insufficient_input`, `price_moved`, `route_stale` or `unknown`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwapSimulation {
+    pub status: Option<String>,
+    pub detail: Option<String>,
+    pub logs: Vec<String>,
+    pub reason: Option<String>,
+}
+
+/// One EVM transaction to sign, in order: `step_type` `approval` or `swap`.
+/// `value` is wei as a decimal string.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwapEvmStep {
+    pub step_type: Option<String>,
+    pub to: Option<String>,
+    pub data: Option<String>,
+    pub value: Option<String>,
+    pub gas_limit: Option<String>,
+    pub chain_id_num: Option<u64>,
+}
+
+/// What a LI.FI prepare carries for following the swap. `status_path` is
+/// the status URL path the source transaction id is appended to.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwapTracking {
+    pub quote_id: Option<String>,
+    pub from_chain: Option<String>,
+    pub to_chain: Option<String>,
+    pub cross_chain: Option<bool>,
+    pub tool: Option<String>,
+    pub tool_name: Option<String>,
+    pub bridge: Option<String>,
+    pub execution_duration_sec: Option<f64>,
+    pub to_address: Option<String>,
+    pub min_amount_out: Option<String>,
+    pub status_path: Option<String>,
+}
+
+/// UNSIGNED transactions for the caller's own wallet to sign
+/// ([`Client::prepare_swap`](crate::Client::prepare_swap)). Ponk never signs
+/// or broadcasts them.
+///
+/// `kind` says which fields are set: `solana` (`transaction_base64`, and
+/// `last_valid_block_height` from Ponk's router), `evm` (`steps`, signed and
+/// sent in order) or `bitcoin` (`psbt_hex`, the deposit address `to`,
+/// `value_sats`). A LI.FI prepare also carries `simulation` and `lifi`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PreparedSwap {
+    pub kind: Option<String>,
+    pub transaction_base64: Option<String>,
+    pub last_valid_block_height: Option<u64>,
+    pub steps: Vec<SwapEvmStep>,
+    pub psbt_hex: Option<String>,
+    pub to: Option<String>,
+    pub value_sats: Option<String>,
+    pub simulation: Option<SwapSimulation>,
+    pub lifi: Option<SwapTracking>,
+    /// Fields added after this version.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// One side of a LI.FI transfer.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwapLeg {
+    pub chain: Option<String>,
+    pub tx_hash: Option<String>,
+    pub tx_link: Option<String>,
+    pub amount: Option<String>,
+    pub amount_decimal: Option<String>,
+    pub symbol: Option<String>,
+    pub token_address: Option<String>,
+}
+
+/// Where a LI.FI swap is ([`Client::swap_status`](crate::Client::swap_status)).
+///
+/// `state` is `pending` (in flight, not seen yet, or anything LI.FI cannot
+/// say; never a loss), `done`, `partial` (a different token arrived),
+/// `refunded` or `failed`. `sending.tx_hash` is always the source
+/// transaction.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwapStatus {
+    pub state: Option<String>,
+    pub lifi_status: Option<String>,
+    pub substatus: Option<String>,
+    pub message: Option<String>,
+    pub tool: Option<String>,
+    pub sending: Option<SwapLeg>,
+    pub receiving: Option<SwapLeg>,
+    pub explorer_link: Option<String>,
+    pub from_chain: Option<String>,
+    pub to_chain: Option<String>,
+    pub cross_chain: Option<bool>,
+}
+
+impl SwapStatus {
+    /// True once `state` will not change again.
+    pub fn is_final(&self) -> bool {
+        matches!(self.state.as_deref(), Some("done" | "partial" | "refunded" | "failed"))
+    }
+}
+
+/// The Payments agent's own wallets.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PayWallets {
+    pub solana: Option<String>,
+    pub base: Option<String>,
+}
+
+/// The Payments agent's Solana balances in whole tokens.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PaySolBalances {
+    pub usdc: Option<f64>,
+    pub sol: Option<f64>,
+}
+
+/// The Payments agent's Base balances in whole tokens.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PayBaseBalances {
+    pub usdc: Option<f64>,
+    pub eth: Option<f64>,
+}
+
+/// The agent's balances; a figure that could not be read is `None` and
+/// `reason` says why.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PayBalances {
+    pub solana: Option<PaySolBalances>,
+    pub base: Option<PayBaseBalances>,
+    pub reason: Option<String>,
+}
+
+/// One payee on the owner's list: `kind` `address` (with `chain`) or
+/// `origin` (the site of an x402 resource).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PayPayee {
+    pub kind: Option<String>,
+    pub value: Option<String>,
+    pub chain: Option<String>,
+    pub label: Option<String>,
+}
+
+/// Where a withdrawal of the agent goes, per network.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PayWithdrawal {
+    pub solana: Option<String>,
+    pub base: Option<String>,
+}
+
+/// The limits the owner signed with their wallet. Set and changed only in
+/// the Ponkfolio app.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PayLimits {
+    pub per_payment_cap_usd: Option<f64>,
+    pub monthly_budget_usd: Option<f64>,
+    pub payees: Vec<PayPayee>,
+    pub chains: Vec<String>,
+    pub expires_at: Option<String>,
+    pub expired: Option<bool>,
+    pub withdrawal: Option<PayWithdrawal>,
+}
+
+/// The account's Payments agent
+/// ([`Client::payments_agent`](crate::Client::payments_agent)).
+///
+/// `status` is `active` or `paused`; `mandate` is `None` before the owner
+/// set limits (every payment is refused until then). `budget_left_usd` is
+/// `None` without limits.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PayAgent {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub status: Option<String>,
+    pub wallets: Option<PayWallets>,
+    pub balances: Option<PayBalances>,
+    pub mandate: Option<PayLimits>,
+    pub spent_this_month_usd: Option<f64>,
+    pub budget_left_usd: Option<f64>,
+    pub pending_count: Option<i64>,
+}
+
+/// What an x402 resource answered once paid.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PayResponse {
+    pub status: Option<i32>,
+    pub content_type: Option<String>,
+    pub body: Option<String>,
+}
+
+/// What happened to one payment ([`Client::pay`](crate::Client::pay)).
+///
+/// `status`: `paid`; `pending_approval` (nothing paid; `approval_reason` is
+/// `over_cap`, `over_budget` or `not_allowlisted`; the owner approves or
+/// declines in the Ponkfolio app: read it with
+/// [`Client::get_payment`](crate::Client::get_payment), never resend under a
+/// new idempotency key); `refused` (nothing paid, `reason` says why);
+/// `failed`; `unknown` (sent, not confirmed: read it before anything else).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PayResult {
+    pub id: Option<String>,
+    pub status: Option<String>,
+    pub reason: Option<String>,
+    pub approval_reason: Option<String>,
+    pub amount_usd: Option<f64>,
+    pub chain: Option<String>,
+    pub payee: Option<String>,
+    pub label: Option<String>,
+    pub signature: Option<String>,
+    pub response: Option<PayResponse>,
+}
+
+impl PayResult {
+    pub fn is_paid(&self) -> bool {
+        self.status.as_deref() == Some("paid")
+    }
+
+    pub fn needs_approval(&self) -> bool {
+        self.status.as_deref() == Some("pending_approval")
+    }
+
+    /// True when the outcome must be read before anything else is done.
+    pub fn is_unknown(&self) -> bool {
+        self.status.as_deref() == Some("unknown")
+    }
+}
+
+/// A payment's network cost when known in advance.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PayNetworkFee {
+    pub amount: Option<f64>,
+    pub symbol: Option<String>,
+}
+
+/// One entry of the Payments agent's Activity log
+/// ([`Client::list_payments`](crate::Client::list_payments),
+/// [`Client::get_payment`](crate::Client::get_payment)).
+///
+/// `status` is the stored state: `pending_approval`, `approved` or `paying`
+/// (in flight), `paid`, `refused`, `declined`, `expired`, `failed` or
+/// `unknown`. `approval_message` is the exact text the owner signs, set only
+/// while `pending_approval`. `fee_usd` is the Ponkfolio fee, in USDC.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Payment {
+    pub id: Option<String>,
+    pub source: Option<String>,
+    pub chain: Option<String>,
+    pub payee: Option<String>,
+    pub label: Option<String>,
+    pub origin: Option<String>,
+    pub resource_url: Option<String>,
+    pub amount_usd: Option<f64>,
+    pub status: Option<String>,
+    pub reason: Option<String>,
+    pub approval_reason: Option<String>,
+    pub cap_usd: Option<f64>,
+    pub network_fee: Option<PayNetworkFee>,
+    pub signature: Option<String>,
+    pub explorer_url: Option<String>,
+    pub approval_message: Option<String>,
+    pub fee_usd: Option<f64>,
+    pub created_at: Option<String>,
+    pub decided_at: Option<String>,
+    pub expires_at: Option<String>,
+}

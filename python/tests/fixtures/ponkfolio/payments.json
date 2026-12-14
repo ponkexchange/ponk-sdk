@@ -1,0 +1,54 @@
+{
+  "items": [
+    {
+      "id": "0293b2c4-1111-7aaa-8bbb-000000000002",
+      "source": "address",
+      "chain": "solana",
+      "payee": "GYdJRSHcQxmPDVxEoXgJh8FoM6qKyFv6YjZcDqsXWvbK",
+      "label": "Vercel",
+      "origin": null,
+      "resourceUrl": null,
+      "amountUsd": 250.0,
+      "status": "pending_approval",
+      "reason": null,
+      "approvalReason": "over_cap",
+      "capUsd": 25.0,
+      "networkFee": {
+        "amount": 0.00204428,
+        "symbol": "SOL"
+      },
+      "signature": null,
+      "explorerUrl": null,
+      "approvalMessage": "Approve payment 0293b2c4-1111-7aaa-8bbb-000000000002",
+      "feeUsd": 1.25,
+      "createdAt": "2026-12-13T10:00:00Z",
+      "decidedAt": null,
+      "expiresAt": "2026-12-14T10:00:00Z"
+    },
+    {
+      "id": "0193b2c4-1111-7aaa-8bbb-000000000001",
+      "source": "x402",
+      "chain": "base",
+      "payee": "0x2222222222222222222222222222222222222222",
+      "label": "Weather API",
+      "origin": "https://api.example.com",
+      "resourceUrl": "https://api.example.com/weather",
+      "amountUsd": 0.05,
+      "status": "paid",
+      "reason": null,
+      "approvalReason": null,
+      "capUsd": 25.0,
+      "networkFee": {
+        "amount": 0.0,
+        "symbol": "USDC"
+      },
+      "signature": "0xefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+      "explorerUrl": "https://basescan.org/tx/0xefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+      "approvalMessage": null,
+      "feeUsd": 0.00025,
+      "createdAt": "2026-12-13T09:00:00Z",
+      "decidedAt": null,
+      "expiresAt": null
+    }
+  ]
+}

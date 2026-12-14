@@ -1,0 +1,94 @@
+{
+  "data": {
+    "totalUsd": null,
+    "balances": [
+      {
+        "chain": "solana",
+        "wallet": "GYdJRSHcQxmPDVxEoXgJh8FoM6qKyFv6YjZcDqsXWvbK",
+        "token": {
+          "chain": "solana",
+          "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "symbol": "USDC",
+          "name": "USD Coin",
+          "decimals": 6,
+          "logoUri": "https://example.test/usdc.png",
+          "verified": true,
+          "tags": [
+            "stable"
+          ],
+          "warnings": []
+        },
+        "amount": "12500000",
+        "usdValue": null
+      },
+      {
+        "chain": "bsc",
+        "wallet": "0x1111111111111111111111111111111111111111",
+        "token": {
+          "chain": "bsc",
+          "address": "native",
+          "symbol": "BNB",
+          "name": "BNB",
+          "decimals": 18,
+          "logoUri": null,
+          "verified": true,
+          "tags": [
+            "native"
+          ],
+          "warnings": []
+        },
+        "amount": "250000000000000000",
+        "usdValue": 150.25
+      },
+      {
+        "chain": "bitcoin",
+        "wallet": "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh",
+        "token": {
+          "chain": "bitcoin",
+          "address": "native",
+          "symbol": "BTC",
+          "name": "Bitcoin",
+          "decimals": 8,
+          "logoUri": null,
+          "verified": true,
+          "tags": [
+            "native"
+          ],
+          "warnings": []
+        },
+        "amount": "150000",
+        "unconfirmedSats": "-20000",
+        "usdValue": 135.0
+      }
+    ],
+    "byChain": {
+      "bsc": 150.25,
+      "bitcoin": 135.0
+    },
+    "byProtocol": {
+      "wallet": 285.25
+    },
+    "claimableFeesUsd": null,
+    "chains": [
+      {
+        "chain": "solana",
+        "status": "ok"
+      },
+      {
+        "chain": "tron",
+        "status": "unsupported",
+        "reason": "Ponk does not read balances on 'tron'"
+      },
+      {
+        "chain": "bsc",
+        "status": "native_only",
+        "reason": "only BNB was read on bsc: the token index did not answer",
+        "unpricedTokensOmitted": 3
+      },
+      {
+        "chain": "bitcoin",
+        "status": "ok"
+      }
+    ]
+  }
+}

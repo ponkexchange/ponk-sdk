@@ -132,6 +132,17 @@ impl ApiError {
     }
 }
 
+impl ApiError {
+    /// The envelope's `details` when the server sent one, decoded from
+    /// [`ApiError::body`]. The wallet data plane's refusals carry them: a
+    /// swap's `checks` and typed `simulation` on 422 `risk_rejected`, the
+    /// minimum a moved price would now guarantee on 409 `price_moved`.
+    pub fn details(&self) -> Option<serde_json::Value> {
+        let v: serde_json::Value = serde_json::from_str(self.body.as_deref()?).ok()?;
+        v.get("error")?.get("details").filter(|d| !d.is_null()).cloned()
+    }
+}
+
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(

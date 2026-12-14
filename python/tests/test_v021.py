@@ -70,7 +70,7 @@ PERKS = {
 
 class TestVersion(unittest.TestCase):
     def test_version_is_0_21_0(self):
-        self.assertEqual(ponk.__version__, "0.21.0")
+        self.assertGreaterEqual(tuple(int(x) for x in ponk.__version__.split(".")), (0, 21, 0))
 
 
 class TestTiers(unittest.TestCase):

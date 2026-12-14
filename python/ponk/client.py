@@ -110,6 +110,7 @@ and sends nothing.
 from __future__ import annotations
 
 import json
+import re
 import socket
 import urllib.error
 import urllib.parse
@@ -120,6 +121,16 @@ from ._version import __version__
 from .errors import PonkError, PonkTransportError, error_from_response
 from . import evm as _evm
 from . import perpetuals as _perp
+from .models import (  # 0.22.0
+    PayAgent,
+    PayResult,
+    Payment,
+    PreparedSwap,
+    SwapQuote,
+    SwapStatus,
+    WalletNetwork,
+    WalletPortfolio,
+)
 from .models import (  # 0.21.0
     ExitFeeQuote,
     ExitSnapshot,
@@ -401,6 +412,7 @@ class PonkClient:
         headers: Optional[Mapping[str, str]] = None,
         session_only: bool = False,
         wallet_session: bool = False,
+        no_auth: bool = False,
     ) -> Any:
         url = self.base_url + path
         if params:
@@ -414,7 +426,11 @@ class PonkClient:
         if body is not None:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        if wallet_session:
+        if no_auth:
+            # The wallet data plane (`/dex/...`) is public and authenticates
+            # nothing, so no credential is attached to it at all.
+            pass
+        elif wallet_session:
             # The app routes a wallet session reaches and an API key never
             # does (the server refuses a key there): this client's
             # session_token only, the key is never sent.
@@ -4967,6 +4983,322 @@ class PonkClient:
             "include_mine": include_mine,
         }
         return PresetRank.from_dict(self._request("POST", "/v1/presets/rank", body=body))
+
+    # -- 0.22.0: the Ponkfolio wallet data plane (public, no key) -----------
+    #
+    # The routes the Ponkfolio wallet itself reads: its networks, balances on
+    # every chain, swap quotes (Ponk's own router, or LI.FI for cross-chain,
+    # Bitcoin and the networks Ponk's router does not serve), UNSIGNED swap
+    # transactions and the state of a LI.FI transfer. They live under `/dex`
+    # on the same base URL, answer `{"data": ...}`, and are public: this
+    # client sends them no API key and no session, whichever it holds.
+    #
+    # THIS CLIENT NEVER SIGNS OR BROADCASTS. `prepare_swap` returns
+    # transactions for the caller's own wallet to sign and send.
+
+    def _dex(self, method: str, path: str, **kwargs: Any) -> Any:
+        """One call to the wallet data plane: no credential, `data` unwrapped."""
+        payload = self._request(method, "/dex" + path, no_auth=True, **kwargs)
+        if isinstance(payload, Mapping) and "data" in payload:
+            return payload["data"]
+        raise PonkError(
+            "{0} /dex{1} answered without its data envelope: {2!r}".format(method, path, payload)
+        )
+
+    def wallet_networks(self) -> List[WalletNetwork]:
+        """`GET /dex/networks`. Every network the Ponkfolio wallet holds, with
+        the `chain` id the other wallet calls take, its gas coin, explorer, and
+        whether Ponk reads balances, quotes a same-chain swap (`router` `ponk`
+        or `lifi`) and bridges there. Static, the cheap first call. No key.
+        """
+        return WalletNetwork.from_list(self._dex("GET", "/networks"))
+
+    def wallet_portfolio(
+        self, wallets: Sequence[Union[str, Sequence[str]]]
+    ) -> WalletPortfolio:
+        """`GET /dex/portfolio?wallets=chain:addr,...`. Balances of up to 40
+        wallets across chains, priced in USD. No key.
+
+        Each entry is a `"chain:address"` string or a `(chain, address)` pair.
+        `chain` is `solana`, `bitcoin` (one address per entry, any mainnet
+        address shape) or an EVM network by id, alias or EIP-155 number
+        (`wallet_networks()` lists them); one EVM address can be read on many
+        networks by naming each. A chain Ponk does not read comes back as an
+        `unsupported` entry in `chains`, never as an error for the whole
+        request; a malformed entry or address answers 400.
+
+        `total_usd` and each `usd_value` are `None` when they could not be
+        priced: unknown, never zero. Rate limited per client (429
+        `PonkRateLimitedError`).
+        """
+        entries = _wallet_entries(wallets)
+        return WalletPortfolio.from_dict(
+            self._dex("GET", "/portfolio", params={"wallets": ",".join(entries)})
+        )
+
+    def swap_quote(
+        self,
+        chain: str,
+        token_in: str,
+        token_out: str,
+        amount_in: Union[str, int],
+        *,
+        slippage_bps: Optional[int] = None,
+        to_chain: Optional[str] = None,
+        wallet: Optional[str] = None,
+        to_address: Optional[str] = None,
+    ) -> SwapQuote:
+        """`GET /dex/quote`. Price a swap and store the quote. No key.
+
+        `amount_in` is BASE UNITS of `token_in` (an int or a digit string);
+        tokens are addresses (mints on Solana), `native` for a chain's gas
+        coin. `slippage_bps` is 0 to 10000 (server default 50).
+
+        Without `to_chain`, a swap on Solana, Ethereum, Base or Arbitrum is
+        quoted by Ponk's own router. With `to_chain` (any pair but Solana to
+        Solana), or on any other network, it is LI.FI's: `engine` is `lifi`.
+        `wallet` (the paying address) lets a LI.FI quote carry that wallet's
+        own transaction, so `prepare_swap` signs exactly what was reviewed,
+        and is required to quote from Bitcoin. `to_address` is the receiving
+        address on `to_chain` when it is another kind of chain (an EVM
+        address for Solana to Ethereum, a bc1 address for Bitcoin).
+
+        Errors: 404 `token_not_found`, 422 `no_route` or
+        `token_not_tradable`, 503 `upstream_busy` (retry in seconds), 502
+        `upstream_error`.
+        """
+        if isinstance(amount_in, bool) or not str(amount_in).isdigit():
+            raise ValueError(
+                "amount_in is base units of token_in, a positive integer. Nothing was sent."
+            )
+        params = {
+            "chain": chain,
+            "tokenIn": token_in,
+            "tokenOut": token_out,
+            "amountIn": str(amount_in),
+            "slippageBps": slippage_bps,
+            "toChain": to_chain,
+            "wallet": wallet,
+            "toAddress": to_address,
+        }
+        return SwapQuote.from_dict(self._dex("GET", "/quote", params=params))
+
+    def prepare_swap(
+        self,
+        quote_id: str,
+        wallet: str,
+        *,
+        route_index: Optional[int] = None,
+        priority: Optional[str] = None,
+        unlimited_approval: Optional[bool] = None,
+        impact_acknowledged: Optional[bool] = None,
+        to_address: Optional[str] = None,
+    ) -> PreparedSwap:
+        """`POST /dex/swap/prepare`. The UNSIGNED transaction(s) for a quote.
+        No key.
+
+        Ponk never signs or broadcasts: the caller's own wallet signs what
+        comes back and sends it. `PreparedSwap.kind` is `solana`
+        (`transaction_base64`), `evm` (`steps`, an approval first when one is
+        needed, sent in order) or `bitcoin` (`psbt_hex`, `to`, `value_sats`).
+
+        Every predictable failure is refused before anything is handed back:
+        422 `risk_rejected` (the error body's `details` carries the checks and
+        a `simulation` with its typed `reason`), 410 `quote_expired` (quote
+        again), 409 `price_moved` (a LI.FI quote taken without the wallet
+        re-quoted below the reviewed minimum; quote again), 404
+        `quote_not_found`.
+
+        `route_index` picks a route other than the best; `priority` is `low`,
+        `normal` or `high`; `unlimited_approval` and `impact_acknowledged`
+        apply to Ponk's own router; `to_address` is the receiving address of a
+        LI.FI swap to another kind of chain. Read a LI.FI swap afterwards with
+        `swap_status(quote_id, tx_hash)`.
+        """
+        if not quote_id or not wallet:
+            raise ValueError("quote_id and wallet are required. Nothing was sent.")
+        if priority is not None and priority not in ("low", "normal", "high"):
+            raise ValueError("priority is low, normal or high. Nothing was sent.")
+        body = _drop_none(
+            {
+                "quoteId": quote_id,
+                "wallet": wallet,
+                "routeIndex": route_index,
+                "priority": priority,
+                "unlimitedApproval": unlimited_approval,
+                "impactAcknowledged": impact_acknowledged,
+                "toAddress": to_address,
+            }
+        )
+        return PreparedSwap.from_dict(self._dex("POST", "/swap/prepare", body=body))
+
+    def swap_status(self, quote_id: str, tx_hash: str) -> SwapStatus:
+        """`GET /dex/swap/status?quoteId&hash`. Where a LI.FI swap is. No key.
+
+        `tx_hash` is the source transaction the wallet sent. `state` is
+        `pending`, `done`, `partial`, `refunded` or `failed`; anything LI.FI
+        cannot say (not seen yet, unreachable) is `pending`, which never means
+        the funds are lost. A quote of Ponk's own router answers 404
+        `quote_not_found`: its swap lands in one transaction on its chain.
+        """
+        if not quote_id or not tx_hash:
+            raise ValueError("quote_id and tx_hash are required. Nothing was sent.")
+        return SwapStatus.from_dict(
+            self._dex("GET", "/swap/status", params={"quoteId": quote_id, "hash": tx_hash})
+        )
+
+    # -- 0.22.0: the Payments agent (Ponkfolio agentic commerce) -------------
+    #
+    # The Payments agent has its own Solana and Base wallets, funded by the
+    # owner in USDC, and pays inside limits the owner signed with their own
+    # wallet: a cap per payment, a monthly budget, a payee list and an expiry.
+    # The limits are enforced by Ponk's server. A key can read the agent, pay
+    # and read payments; approving, declining, setting limits and withdrawing
+    # need the owner's wallet signature in the Ponkfolio app and are not part
+    # of this client.
+
+    def payments_agent(self) -> Optional[PayAgent]:
+        """`GET /v1/pay/agent`. The account's Payments agent: its wallets,
+        balances, signed limits, this month's spending and the payments
+        waiting for the owner. `None` when the account has none (it is created
+        in the Ponkfolio app). A `read` key is enough.
+        """
+        payload = self._request("GET", "/v1/pay/agent")
+        agent = payload.get("agent") if isinstance(payload, Mapping) else None
+        return None if agent is None else PayAgent.from_dict(agent)
+
+    def pay(
+        self,
+        *,
+        confirm: bool,
+        url: Optional[str] = None,
+        method: Optional[str] = None,
+        body: Optional[str] = None,
+        to: Optional[str] = None,
+        amount_usd: Optional[float] = None,
+        chain: Optional[str] = None,
+        label: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> PayResult:
+        """`POST /v1/pay`. Pay in USDC from the Payments agent. MOVES REAL MONEY.
+
+        `confirm` must be exactly `True`, or `ValueError` and nothing is sent:
+        a payment inside the owner's limits is sent at once and cannot be
+        reversed.
+
+        Either `url`, an x402 resource (https only; `method` `GET` or `POST`,
+        `body` the POST body as text): Ponk requests it, pays what its 402
+        answer asks on Base or Solana, and returns what it answered. Or `to`
+        with `amount_usd` (USDC): a payment to that address; `chain` is
+        `solana` or `base`, read from the address when left out. `label` names
+        the payee or purpose for the owner. `idempotency_key` (1 to 128
+        characters) makes a retry answer the first payment instead of paying
+        twice: set one.
+
+        The answer's `status`: `paid`; `pending_approval` (nothing was paid,
+        the owner approves or declines it in the Ponkfolio app: read it again
+        with `get_payment(id)` and never resend it under a new idempotency
+        key); `refused` (nothing was paid, `reason` says why); `failed`; or
+        `unknown` (sent, not confirmed: read it with `get_payment(id)` before
+        anything else). Needs a `trade` key. Takes the fund timeout.
+        """
+        _confirmed(confirm, "pay. A payment inside the owner's limits is sent at once and cannot be reversed")
+        if url is not None:
+            if to is not None or amount_usd is not None or chain is not None:
+                raise ValueError("give either url (x402) or to with amount_usd, not both. Nothing was sent.")
+            if not url.startswith("https://"):
+                raise ValueError("an x402 url must be https. Nothing was sent.")
+            if method is not None and method.upper() not in ("GET", "POST"):
+                raise ValueError("method is GET or POST. Nothing was sent.")
+            payload: Dict[str, Any] = {
+                "url": url,
+                "method": method.upper() if method is not None else None,
+                "body": body,
+            }
+        else:
+            if to is None or amount_usd is None:
+                raise ValueError("give url (an x402 resource), or to with amount_usd. Nothing was sent.")
+            if method is not None or body is not None:
+                raise ValueError("method and body go with url only. Nothing was sent.")
+            if isinstance(amount_usd, bool) or not amount_usd > 0:
+                raise ValueError("amount_usd must be above 0. Nothing was sent.")
+            inferred = _pay_chain_of(to)
+            if inferred is None or (chain is not None and chain != inferred):
+                raise ValueError(
+                    "{0} is not a {1} address. Nothing was sent.".format(to, chain or "Solana or Base")
+                )
+            payload = {"to": to, "chain": inferred, "amountUsd": amount_usd}
+        if idempotency_key is not None and not 1 <= len(idempotency_key) <= 128:
+            raise ValueError("idempotency_key is 1 to 128 characters. Nothing was sent.")
+        payload["label"] = label
+        payload["idempotencyKey"] = idempotency_key
+        return PayResult.from_dict(
+            self._request("POST", "/v1/pay", body=_drop_none(payload), timeout=self.fund_timeout)
+        )
+
+    def list_payments(self, status: Optional[str] = None, limit: int = 50) -> List[Payment]:
+        """`GET /v1/pay/requests?status&limit`. The Payments agent's Activity
+        log, newest first: every payment and refusal with its reason.
+        `status` filters (`pending_approval`, `paying`, `paid`, `refused`,
+        `declined`, `failed`, `unknown`, `expired`). A `read` key is enough.
+        """
+        payload = self._request("GET", "/v1/pay/requests", params={"status": status, "limit": limit})
+        items = payload.get("items") if isinstance(payload, Mapping) else None
+        return Payment.from_list(items or [])
+
+    def get_payment(self, payment_id: str) -> Payment:
+        """`GET /v1/pay/requests/{id}`. One payment as it is now: after a
+        `pending_approval`, whether the owner approved it (then `paid`, with
+        the transaction) or declined it, and after an `unknown`, how it
+        ended. A `read` key is enough.
+        """
+        return Payment.from_dict(
+            self._request("GET", "/v1/pay/requests/{0}".format(_seg(payment_id)))
+        )
+
+
+_SOLANA_ADDRESS = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+_EVM_ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+#: Most `chain:address` entries one portfolio read may name.
+MAX_PORTFOLIO_WALLETS = 40
+
+
+def _pay_chain_of(address: str) -> Optional[str]:
+    """`base` for a 0x address, `solana` for a base58 one, else `None`."""
+    if _EVM_ADDRESS.match(address or ""):
+        return "base"
+    if _SOLANA_ADDRESS.match(address or ""):
+        return "solana"
+    return None
+
+
+def _wallet_entries(wallets: Sequence[Union[str, Sequence[str]]]) -> List[str]:
+    """`chain:address` strings from strings or (chain, address) pairs."""
+    if isinstance(wallets, str):
+        raise TypeError("wallets is a list of 'chain:address' entries, not one string")
+    out: List[str] = []
+    for w in wallets:
+        if isinstance(w, str):
+            chain, sep, address = w.partition(":")
+        else:
+            pair = list(w)
+            if len(pair) != 2:
+                raise ValueError("a wallet pair is (chain, address), got {0!r}".format(w))
+            chain, sep, address = str(pair[0]), ":", str(pair[1])
+        chain, address = chain.strip(), address.strip()
+        if not sep or not chain or not address or "," in address or "," in chain:
+            raise ValueError(
+                "invalid wallet entry {0!r}, expected chain:address. Nothing was sent.".format(w)
+            )
+        out.append("{0}:{1}".format(chain, address))
+    if not out:
+        raise ValueError("wallets must name at least one chain:address. Nothing was sent.")
+    if len(out) > MAX_PORTFOLIO_WALLETS:
+        raise ValueError(
+            "at most {0} wallet entries per request. Nothing was sent.".format(MAX_PORTFOLIO_WALLETS)
+        )
+    return out
 
 
 def _jupiter(token: str) -> Dict[str, str]:

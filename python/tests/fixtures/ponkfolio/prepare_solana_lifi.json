@@ -1,0 +1,27 @@
+{
+  "data": {
+    "kind": "solana",
+    "transactionBase64": "AQABAgMEBQ==",
+    "lastValidBlockHeight": null,
+    "simulation": {
+      "status": "ok",
+      "detail": null,
+      "logs": [
+        "Program log: ok"
+      ]
+    },
+    "lifi": {
+      "quoteId": "5f0c2b1e-8a3d-4c6e-9b7f-1a2b3c4d5e6f",
+      "fromChain": "solana",
+      "toChain": "base",
+      "crossChain": true,
+      "tool": "mayan",
+      "toolName": "Mayan",
+      "bridge": "Mayan",
+      "executionDurationSec": 12.0,
+      "toAddress": "0x1111111111111111111111111111111111111111",
+      "minAmountOut": "98914940",
+      "statusPath": "/api/dex/swap/status?quoteId=5f0c2b1e-8a3d-4c6e-9b7f-1a2b3c4d5e6f&hash="
+    }
+  }
+}

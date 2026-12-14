@@ -457,6 +457,43 @@ ponk.set_feed_prefs(&FeedChains::All).await?;                         // trade k
 each token carries `chain`, and `chains` when the address is a token on
 several chains.
 
+## Ponkfolio: wallets, swaps and the Payments agent
+
+The wallet data plane needs no key, and the client never sends one there.
+`prepare_swap` returns an unsigned transaction, EVM steps or a PSBT for your
+own wallet to sign and send: the crate never signs or broadcasts.
+
+```rust,no_run
+use ponk::{Client, PayRequest, PrepareSwapRequest, SwapQuoteRequest};
+
+# async fn run() -> ponk::Result<()> {
+let ponk = Client::public(ponk::DEFAULT_BASE_URL)?;
+let p = ponk.wallet_portfolio(&["solana:GYdJ...", "base:0x1111..."]).await?;
+println!("{:?}", p.total_usd); // None when a holding could not be priced
+
+let q = ponk
+    .swap_quote(&SwapQuoteRequest {
+        to_chain: Some("base".into()),
+        ..SwapQuoteRequest::new("solana", "EPjF...", "0x8335...", "100000000")
+    })
+    .await?;
+let tx = ponk.prepare_swap(&PrepareSwapRequest::new(q.id.clone().unwrap(), "GYdJ...")).await?;
+// your wallet signs and sends tx; then:
+let s = ponk.swap_status(q.id.as_deref().unwrap(), "<signature>").await?;
+
+// The Payments agent: real USDC, sent at once, so `confirm` must be true.
+let ponk = Client::new(ponk::DEFAULT_BASE_URL, "ponk_live_...")?;
+let r = ponk.pay(&PayRequest::to_address("GYdJ...", 5.0), true).await?;
+if r.needs_approval() { /* the owner approves or declines in the app */ }
+# let _ = (tx, s); Ok(()) }
+```
+
+`pay` with `confirm: false`, or a malformed request, is refused with
+`Error::InvalidArgument` and nothing is sent. Over the owner's limits a
+payment waits for approval in the Ponkfolio app; approving, declining,
+limits and withdrawals are not in the crate. An `unknown` result is read
+with `get_payment` before anything is retried.
+
 ## What a key cannot do
 
 Three limits are structural. They are properties of how custody works in ponk,
@@ -498,6 +535,15 @@ key can move your funds home. It cannot move them anywhere else.
 | `resolve_referral(code)` | `GET /public/referral/{code}` | nothing |
 | `agents_activity()` | `GET /public/agents-activity` | nothing |
 | `ponkillionaires_week()` | `GET /public/ponkillionaires/week` | nothing |
+| `wallet_networks()` | `GET /dex/networks` | nothing (no key sent) |
+| `wallet_portfolio(&[entries])` | `GET /dex/portfolio?wallets=` | nothing (no key sent) |
+| `swap_quote(&SwapQuoteRequest)` | `GET /dex/quote` | nothing (no key sent) |
+| `prepare_swap(&PrepareSwapRequest)` | `POST /dex/swap/prepare` | nothing (no key sent) |
+| `swap_status(quote_id, tx_hash)` | `GET /dex/swap/status` | nothing (no key sent) |
+| `payments_agent()` | `GET /v1/pay/agent` | key |
+| `pay(&PayRequest, confirm)` | `POST /v1/pay` | key |
+| `list_payments(status, limit)` | `GET /v1/pay/requests` | key |
+| `get_payment(id)` | `GET /v1/pay/requests/{id}` | key |
 | `registry()` | `GET /public/registry` | nothing |
 | `wallet_history(address, range)` | `GET /public/wallet/{address}/history` | nothing |
 | `x_feed(&XFeedQuery)` | `GET /public/x/feed` | nothing |

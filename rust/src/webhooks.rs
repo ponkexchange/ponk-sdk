@@ -82,7 +82,7 @@ pub const DEFAULT_TOLERANCE_SECS: u64 = 300;
 /// crate is updated, and dropping an unknown event would be worse than handing
 /// it to you, so [`verify`] accepts any `event`. `GET /me/webhooks/kinds` is
 /// the live list.
-pub const EVENT_KINDS: [&str; 18] = [
+pub const EVENT_KINDS: [&str; 21] = [
     "agent_recommendation",
     "agent_auto_executed",
     "agent_auto_exec_blocked",
@@ -101,6 +101,13 @@ pub const EVENT_KINDS: [&str; 18] = [
     "mandate_expiring",
     "mandate_expired",
     "alert_rule",
+    // The Payments agent (Ponkfolio), 0.22.0. `data` carries the request id.
+    // A payment waits for the owner's approval in the app.
+    "payment_approval",
+    // A payment was paid on chain.
+    "payment_paid",
+    // Refused, failed, expired or outcome unknown (`data.status`).
+    "payment_refused",
 ];
 
 /// One verified delivery.
@@ -390,11 +397,14 @@ mod tests {
     }
 
     #[test]
-    fn eighteen_distinct_kinds() {
+    fn twenty_one_distinct_kinds() {
         let mut kinds = EVENT_KINDS.to_vec();
         kinds.sort_unstable();
         kinds.dedup();
-        assert_eq!(kinds.len(), 18);
+        assert_eq!(kinds.len(), 21);
+        assert!(EVENT_KINDS.contains(&"payment_approval"));
+        assert!(EVENT_KINDS.contains(&"payment_paid"));
+        assert!(EVENT_KINDS.contains(&"payment_refused"));
         assert!(EVENT_KINDS.contains(&"mandate_expiring"));
         assert!(EVENT_KINDS.contains(&"mandate_expired"));
     }

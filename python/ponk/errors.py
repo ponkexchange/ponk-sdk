@@ -57,6 +57,7 @@ class PonkAPIError(PonkError):
         code: str,
         request_id: Optional[str] = None,
         body: Any = None,
+        details: Any = None,
     ) -> None:
         super().__init__(message)
         self.message = message
@@ -64,6 +65,10 @@ class PonkAPIError(PonkError):
         self.code = code
         self.request_id = request_id
         self.body = body
+        #: The envelope's `details` when the server sent one (the wallet data
+        #: plane's refusals carry them: a swap's `checks` and `simulation`,
+        #: the minimum a moved price would now guarantee), else `None`.
+        self.details = details
 
     def __str__(self) -> str:
         parts = ["ponk api {0}: {1} ({2})".format(self.status, self.message, self.code)]
@@ -139,6 +144,7 @@ def error_from_response(status: int, payload: Any) -> PonkAPIError:
     code = "http_{0}".format(status)
     message = "request failed with status {0}".format(status)
     request_id = None
+    details = None
 
     if isinstance(payload, Mapping):
         envelope = payload.get("error")
@@ -150,6 +156,7 @@ def error_from_response(status: int, payload: Any) -> PonkAPIError:
             raw_request_id = envelope.get("request_id")
             if raw_request_id:
                 request_id = str(raw_request_id)
+            details = envelope.get("details")
 
     cls = _BY_STATUS.get(status)
     if cls is None:
@@ -160,4 +167,5 @@ def error_from_response(status: int, payload: Any) -> PonkAPIError:
         code=code,
         request_id=request_id,
         body=payload,
+        details=details,
     )

@@ -1,0 +1,87 @@
+{
+  "data": {
+    "id": "5f0c2b1e-8a3d-4c6e-9b7f-1a2b3c4d5e6f",
+    "chain": "solana",
+    "tokenIn": {
+      "chain": "solana",
+      "address": "native",
+      "symbol": "SOL",
+      "name": "Solana",
+      "decimals": 9,
+      "logoUri": null,
+      "verified": true,
+      "tags": [
+        "native"
+      ],
+      "warnings": []
+    },
+    "tokenOut": {
+      "chain": "solana",
+      "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "symbol": "USDC",
+      "name": "USD Coin",
+      "decimals": 6,
+      "logoUri": null,
+      "verified": true,
+      "tags": [
+        "stable"
+      ],
+      "warnings": []
+    },
+    "amountIn": "1000000000",
+    "slippageBps": 50,
+    "routes": [
+      {
+        "venue": "jupiter",
+        "label": "Jupiter",
+        "hops": [
+          {
+            "venue": "Meteora DLMM",
+            "market": "5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6",
+            "tokenIn": "So11111111111111111111111111111111111111112",
+            "tokenOut": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "portionBps": 10000
+          }
+        ],
+        "amountOut": "142310000",
+        "minAmountOut": "141598450",
+        "priceImpactBps": 1,
+        "fee": {
+          "gasUnits": null,
+          "gasCostNative": null,
+          "gasCostUsd": null,
+          "priorityFeeLamports": "5000",
+          "networkFeeNative": "0.00001",
+          "networkFeeUsd": 0.0014
+        },
+        "platformFee": {
+          "amount": "285000",
+          "bps": 20,
+          "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+        },
+        "raw": {
+          "inAmount": "1000000000"
+        }
+      },
+      {
+        "venue": "ponk-clouds",
+        "label": "Ponk Clouds",
+        "hops": [],
+        "amountOut": "142100000",
+        "minAmountOut": "141389500",
+        "priceImpactBps": 3,
+        "fee": {
+          "gasUnits": null,
+          "gasCostNative": null,
+          "gasCostUsd": null,
+          "priorityFeeLamports": null,
+          "networkFeeNative": null,
+          "networkFeeUsd": null
+        }
+      }
+    ],
+    "bestIndex": 0,
+    "fetchedAt": "2026-12-13T10:00:00Z",
+    "ttlMs": 20000
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "agent": {
+    "id": "0193b2c4-0000-7aaa-8bbb-000000000000",
+    "name": "Payments",
+    "status": "active",
+    "wallets": {
+      "solana": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+      "base": "0x3333333333333333333333333333333333333333"
+    },
+    "balances": {
+      "solana": {
+        "usdc": 42.5,
+        "sol": 0.012
+      },
+      "base": {
+        "usdc": 10.0,
+        "eth": null
+      },
+      "reason": "Base ETH could not be read"
+    },
+    "mandate": {
+      "perPaymentCapUsd": 25.0,
+      "monthlyBudgetUsd": 200.0,
+      "payees": [
+        {
+          "kind": "origin",
+          "value": "https://api.example.com",
+          "chain": null,
+          "label": "Example API"
+        },
+        {
+          "kind": "address",
+          "value": "GYdJRSHcQxmPDVxEoXgJh8FoM6qKyFv6YjZcDqsXWvbK",
+          "chain": "solana",
+          "label": "Vercel"
+        }
+      ],
+      "chains": [
+        "solana",
+        "base"
+      ],
+      "expiresAt": "2027-12-13T00:00:00Z",
+      "expired": false,
+      "withdrawal": {
+        "solana": "GYdJRSHcQxmPDVxEoXgJh8FoM6qKyFv6YjZcDqsXWvbK",
+        "base": null
+      }
+    },
+    "spentThisMonthUsd": 12.3,
+    "budgetLeftUsd": 187.7,
+    "pendingCount": 1
+  }
+}

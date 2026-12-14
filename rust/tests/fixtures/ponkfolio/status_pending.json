@@ -1,0 +1,31 @@
+{
+  "data": {
+    "state": "pending",
+    "lifiStatus": "NOT_FOUND",
+    "substatus": null,
+    "message": "Not seen by LI.FI yet",
+    "tool": null,
+    "sending": {
+      "chain": "base",
+      "txHash": "0xabababababababababababababababababababababababababababababababab",
+      "txLink": null,
+      "amount": null,
+      "amountDecimal": null,
+      "symbol": null,
+      "tokenAddress": null
+    },
+    "receiving": {
+      "chain": null,
+      "txHash": null,
+      "txLink": null,
+      "amount": null,
+      "amountDecimal": null,
+      "symbol": null,
+      "tokenAddress": null
+    },
+    "explorerLink": null,
+    "fromChain": "base",
+    "toChain": "arbitrum",
+    "crossChain": true
+  }
+}

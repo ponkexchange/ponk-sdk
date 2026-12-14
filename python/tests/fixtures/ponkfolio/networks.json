@@ -1,0 +1,86 @@
+{
+  "data": [
+    {
+      "id": "solana",
+      "name": "Solana",
+      "kind": "solana",
+      "evmChainId": null,
+      "aliases": [],
+      "nativeSymbol": "SOL",
+      "nativeDecimals": 9,
+      "explorerUrl": "https://solscan.io",
+      "portfolio": true,
+      "sameChainSwap": true,
+      "crossChain": true,
+      "router": "ponk",
+      "quoteGasCoinAs": "native"
+    },
+    {
+      "id": "bitcoin",
+      "name": "Bitcoin",
+      "kind": "bitcoin",
+      "evmChainId": null,
+      "aliases": [],
+      "nativeSymbol": "BTC",
+      "nativeDecimals": 8,
+      "explorerUrl": "https://mempool.space",
+      "portfolio": true,
+      "sameChainSwap": false,
+      "crossChain": true,
+      "router": null,
+      "quoteGasCoinAs": "native"
+    },
+    {
+      "id": "base",
+      "name": "Base",
+      "kind": "evm",
+      "evmChainId": 8453,
+      "aliases": [
+        "8453"
+      ],
+      "nativeSymbol": "ETH",
+      "nativeDecimals": 18,
+      "explorerUrl": "https://basescan.org",
+      "portfolio": true,
+      "sameChainSwap": true,
+      "crossChain": true,
+      "router": "ponk",
+      "quoteGasCoinAs": "native"
+    },
+    {
+      "id": "bsc",
+      "name": "BNB Chain",
+      "kind": "evm",
+      "evmChainId": 56,
+      "aliases": [
+        "bnb",
+        "56"
+      ],
+      "nativeSymbol": "BNB",
+      "nativeDecimals": 18,
+      "explorerUrl": "https://bscscan.com",
+      "portfolio": true,
+      "sameChainSwap": true,
+      "crossChain": true,
+      "router": "lifi",
+      "quoteGasCoinAs": "native"
+    },
+    {
+      "id": "arc",
+      "name": "Arc",
+      "kind": "evm",
+      "evmChainId": 5042,
+      "aliases": [
+        "5042"
+      ],
+      "nativeSymbol": "USDC",
+      "nativeDecimals": 18,
+      "explorerUrl": "https://explorer.arc.io",
+      "portfolio": true,
+      "sameChainSwap": true,
+      "crossChain": true,
+      "router": "lifi",
+      "quoteGasCoinAs": "0x3600000000000000000000000000000000000000"
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "data": {
+    "kind": "evm",
+    "steps": [
+      {
+        "stepType": "approval",
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "data": "0x095ea7b3",
+        "value": "0",
+        "gasLimit": "66000",
+        "chainIdNum": 8453
+      },
+      {
+        "stepType": "swap",
+        "to": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "data": "0xabcdef",
+        "value": "0",
+        "gasLimit": null,
+        "chainIdNum": 8453
+      }
+    ],
+    "simulation": {
+      "status": "skipped",
+      "detail": "The swap is checked again once the approval lands",
+      "logs": []
+    },
+    "lifi": {
+      "quoteId": "5f0c2b1e-8a3d-4c6e-9b7f-1a2b3c4d5e6f",
+      "fromChain": "base",
+      "toChain": "arbitrum",
+      "crossChain": true,
+      "tool": "across",
+      "toolName": "Across",
+      "bridge": "Across",
+      "executionDurationSec": 12.0,
+      "toAddress": "0x1111111111111111111111111111111111111111",
+      "minAmountOut": "98914940",
+      "statusPath": "/api/dex/swap/status?quoteId=5f0c2b1e-8a3d-4c6e-9b7f-1a2b3c4d5e6f&hash="
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "id": "0393b2c4-1111-7aaa-8bbb-000000000003",
+  "status": "refused",
+  "reason": "The Payments agent is paused.",
+  "approvalReason": null,
+  "amountUsd": 5.0,
+  "chain": "solana",
+  "payee": "GYdJRSHcQxmPDVxEoXgJh8FoM6qKyFv6YjZcDqsXWvbK",
+  "label": null,
+  "signature": null,
+  "response": null
+}

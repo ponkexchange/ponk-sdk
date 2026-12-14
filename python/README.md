@@ -523,6 +523,52 @@ ponk.set_feed_prefs("all")                               # the saved filter, tra
 print(ponk.feed_prefs().chains)
 ```
 
+## Ponkfolio: wallets, swaps and the Payments agent
+
+The wallet data plane needs no key, and the client never sends one there.
+`prepare_swap` returns an unsigned transaction (Solana), EVM steps or a PSBT
+(Bitcoin) for your own wallet to sign and send: the SDK never signs or
+broadcasts.
+
+```python
+ponk = PonkClient()                                        # no key needed here
+for n in ponk.wallet_networks():
+    print(n.id, n.native_symbol, n.portfolio, n.same_chain_swap, n.cross_chain)
+
+p = ponk.wallet_portfolio(["solana:GYdJ...", ("base", "0x1111...")])
+print(p.total_usd)                     # None when a holding could not be priced
+for b in p.balances:
+    print(b.chain, b.token.symbol, b.token.to_decimal(b.amount), b.usd_value)
+
+q = ponk.swap_quote("solana", "EPjF...", "0x8335...", "100000000",
+                    to_chain="base", wallet="GYdJ...", to_address="0x1111...")
+route = q.best()
+print(route.amount_out, route.min_amount_out, q.ttl_ms)
+tx = ponk.prepare_swap(q.id, "GYdJ...", to_address="0x1111...")
+# ... your wallet signs and sends tx.transaction_base64 (or tx.steps) ...
+print(ponk.swap_status(q.id, "<signature>").state)        # pending .. done
+```
+
+The Payments agent pays in USDC inside the limits its owner signed in the
+Ponkfolio app. `pay` sends at once and cannot be reversed, so it refuses
+without `confirm=True` and sends nothing. Over the limits a payment waits for
+the owner's approval in the app; approving, declining, limits and withdrawals
+are not in the SDK.
+
+```python
+ponk = PonkClient(api_key="ponk_live_...")
+agent = ponk.payments_agent()          # None when the account has none
+r = ponk.pay(confirm=True, url="https://api.example.com/weather")      # x402
+r = ponk.pay(confirm=True, to="GYdJ...", amount_usd=5, label="Invoice 42",
+             idempotency_key="inv-42")
+if r.needs_approval():
+    print("waiting for the owner:", r.approval_reason)
+elif r.is_unknown():
+    print(ponk.get_payment(r.id).status)                   # read before retrying
+for row in ponk.list_payments(status="paid", limit=20):
+    print(row.created_at, row.amount_usd, row.payee, row.signature)
+```
+
 ## What a key cannot do
 
 Three limits are structural. They are properties of how custody works in ponk,
@@ -623,6 +669,15 @@ if m is not None:
 | `feed_prefs()` | `GET /v1/feed-prefs` | `read` |
 | `set_feed_prefs(chains)` | `PATCH /v1/feed-prefs` | `trade` |
 | `whoami()` | `GET /v1/me` | `read` |
+| `wallet_networks()` | `GET /dex/networks` | nothing (no key sent) |
+| `wallet_portfolio(wallets)` | `GET /dex/portfolio?wallets=` | nothing (no key sent) |
+| `swap_quote(chain, token_in, token_out, amount_in, slippage_bps=, to_chain=, wallet=, to_address=)` | `GET /dex/quote` | nothing (no key sent) |
+| `prepare_swap(quote_id, wallet, route_index=, priority=, unlimited_approval=, impact_acknowledged=, to_address=)` | `POST /dex/swap/prepare` | nothing (no key sent) |
+| `swap_status(quote_id, tx_hash)` | `GET /dex/swap/status` | nothing (no key sent) |
+| `payments_agent()` | `GET /v1/pay/agent` | key |
+| `pay(confirm=True, url=, method=, body=, to=, amount_usd=, chain=, label=, idempotency_key=)` | `POST /v1/pay` | key |
+| `list_payments(status=None, limit=50)` | `GET /v1/pay/requests` | key |
+| `get_payment(payment_id)` | `GET /v1/pay/requests/{id}` | key |
 | `perp_markets(q=None, sort=, limit=)` | `GET /public/perp/markets` | nothing |
 | `perp_market(market)` | `GET /public/perp/markets/{id}` | nothing |
 | `perp_candles(market, interval=None, bars=None)` | `GET /public/perp/markets/{id}/candles` | nothing |

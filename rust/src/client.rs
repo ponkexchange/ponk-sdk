@@ -3843,7 +3843,175 @@ impl Client {
         .await
     }
 
+    // -- 0.22.0: the Ponkfolio wallet data plane (public, no key) ---------
+    //
+    // The routes the Ponkfolio wallet itself reads, under `/dex` on the same
+    // base URL, answering `{"data": ...}`. They are public: no API key is ever
+    // attached to them. THIS CLIENT NEVER SIGNS OR BROADCASTS:
+    // [`Client::prepare_swap`] returns transactions for the caller's own
+    // wallet to sign and send.
+
+    /// `GET /dex/networks`. Every network the Ponkfolio wallet holds, with
+    /// the `chain` id the other wallet calls take, its gas coin and explorer,
+    /// and whether Ponk reads balances, quotes a same-chain swap (`router`
+    /// `ponk` or `lifi`) and bridges there. Static, the cheap first call.
+    pub async fn wallet_networks(&self) -> Result<Vec<WalletNetwork>> {
+        self.dex_get("/dex/networks").await
+    }
+
+    /// `GET /dex/portfolio?wallets=chain:addr,...`. Balances of up to 40
+    /// wallets across chains, priced in USD.
+    ///
+    /// Each entry is `chain:address`: `solana`, `bitcoin` (one address per
+    /// entry) or an EVM network by id, alias or EIP-155 number
+    /// ([`Client::wallet_networks`]). A chain Ponk does not read comes back as
+    /// an `unsupported` entry in `chains`, never as an error for the request;
+    /// a malformed entry is [`Error::InvalidArgument`] before a request, a bad
+    /// address a 400. `total_usd` and each `usd_value` are `None` when they
+    /// could not be priced, never zero. Rate limited per client (429).
+    pub async fn wallet_portfolio<S: AsRef<str>>(&self, wallets: &[S]) -> Result<WalletPortfolio> {
+        let entries = wallet_entries(wallets)?;
+        self.dex_get(&with_query("/dex/portfolio", &[("wallets", Some(entries.join(",")))])).await
+    }
+
+    /// `GET /dex/quote`. Price a swap and store the quote.
+    ///
+    /// `amount_in` is BASE UNITS of `token_in`; tokens are addresses (mints on
+    /// Solana), `native` for a gas coin. Without `to_chain`, a swap on
+    /// Solana, Ethereum, Base or Arbitrum is quoted by Ponk's own router; with
+    /// `to_chain` (any pair but Solana to Solana), or on any other network,
+    /// it is LI.FI's (`engine` `lifi`). `wallet` lets a LI.FI quote carry that
+    /// wallet's own transaction and is required from Bitcoin; `to_address` is
+    /// the receiver on `to_chain` when it is another kind of chain. Errors:
+    /// 404 `token_not_found`, 422 `no_route` or `token_not_tradable`, 503
+    /// `upstream_busy`, 502 `upstream_error`.
+    pub async fn swap_quote(&self, q: &SwapQuoteRequest) -> Result<SwapQuote> {
+        q.check()?;
+        self.dex_get(&q.path()).await
+    }
+
+    /// `POST /dex/swap/prepare`. The UNSIGNED transaction(s) for a quote.
+    ///
+    /// Ponk never signs or broadcasts: the caller's own wallet signs what
+    /// comes back and sends it. [`PreparedSwap::kind`] is `solana`, `evm`
+    /// (`steps` in order, an approval first when needed) or `bitcoin` (a
+    /// PSBT). Every predictable failure is refused before anything is handed
+    /// back: 422 `risk_rejected` ([`ApiError::details`] carries the checks and
+    /// the typed `simulation`), 410 `quote_expired`, 409 `price_moved`, 404
+    /// `quote_not_found`. Follow a LI.FI swap with [`Client::swap_status`].
+    pub async fn prepare_swap(&self, req: &PrepareSwapRequest) -> Result<PreparedSwap> {
+        req.check()?;
+        self.dex_post("/dex/swap/prepare", req).await
+    }
+
+    /// `GET /dex/swap/status?quoteId&hash`. Where a LI.FI swap is.
+    ///
+    /// `tx_hash` is the source transaction the wallet sent. `pending` covers
+    /// anything LI.FI cannot say yet and never means the funds are lost. A
+    /// quote of Ponk's own router answers 404 `quote_not_found`.
+    pub async fn swap_status(&self, quote_id: &str, tx_hash: &str) -> Result<SwapStatus> {
+        if quote_id.trim().is_empty() || tx_hash.trim().is_empty() {
+            return Err(Error::InvalidArgument("quote_id and tx_hash are required. Nothing was sent.".into()));
+        }
+        self.dex_get(&with_query(
+            "/dex/swap/status",
+            &[("quoteId", Some(quote_id.to_string())), ("hash", Some(tx_hash.to_string()))],
+        ))
+        .await
+    }
+
+    /// Any GET on the wallet data plane, raw, without the API key: the escape
+    /// hatch for a field or route added after this version. `path` starts
+    /// with `/dex`. The `{"data": ...}` envelope is returned as sent.
+    pub async fn get_dex_json(&self, path: &str) -> Result<serde_json::Value> {
+        let request = self.http.get(self.url(path)).timeout(self.timeout);
+        self.send_with_auth(request, path, &[], false).await
+    }
+
+    // -- 0.22.0: the Payments agent (Ponkfolio agentic commerce) ----------
+    //
+    // The agent pays in USDC from its own Solana and Base wallets inside
+    // limits the owner signed with their wallet, enforced by Ponk's server.
+    // A key reads the agent, pays and reads payments. Approving, declining,
+    // setting limits and withdrawing need the owner's wallet signature in
+    // the Ponkfolio app and are not part of this crate.
+
+    /// `GET /v1/pay/agent`. The account's Payments agent: wallets, balances,
+    /// signed limits, this month's spending and the payments waiting for the
+    /// owner. `None` when the account has none. A `read` key is enough.
+    pub async fn payments_agent(&self) -> Result<Option<PayAgent>> {
+        #[derive(serde::Deserialize)]
+        struct Wrap {
+            #[serde(default)]
+            agent: Option<PayAgent>,
+        }
+        let w: Wrap = self.get("/v1/pay/agent").await?;
+        Ok(w.agent)
+    }
+
+    /// `POST /v1/pay`. Pay in USDC from the Payments agent. MOVES REAL MONEY.
+    ///
+    /// `confirm` must be true, or [`Error::InvalidArgument`] and nothing is
+    /// sent: a payment inside the owner's limits is sent at once and cannot
+    /// be reversed. The request is checked first ([`PayRequest`]): an x402
+    /// `url` (https) or `to` with `amount_usd`, the chain read from the
+    /// address when not given.
+    ///
+    /// [`PayResult::status`]: `paid`; `pending_approval` (nothing paid, the
+    /// owner approves or declines in the Ponkfolio app: read it again with
+    /// [`Client::get_payment`], never resend under a new idempotency key);
+    /// `refused`; `failed`; or `unknown` (read it before anything else). Set
+    /// an idempotency key so a retry answers the first payment. Needs a
+    /// `trade` key. Takes the fund timeout.
+    pub async fn pay(&self, req: &PayRequest, confirm: bool) -> Result<PayResult> {
+        if !confirm {
+            return Err(Error::InvalidArgument(
+                "confirm must be true to pay: a payment inside the owner's limits is sent at once and cannot be reversed. Nothing was sent.".into(),
+            ));
+        }
+        let body = req.checked()?;
+        self.post("/v1/pay", Some(&body), self.fund_timeout).await
+    }
+
+    /// `GET /v1/pay/requests?status&limit`. The Activity log, newest first.
+    /// `status` filters (`pending_approval`, `paying`, `paid`, `refused`,
+    /// `declined`, `failed`, `unknown`, `expired`); `limit` defaults to 50.
+    pub async fn list_payments(&self, status: Option<&str>, limit: Option<u32>) -> Result<Vec<Payment>> {
+        #[derive(serde::Deserialize)]
+        struct Items {
+            #[serde(default)]
+            items: Vec<Payment>,
+        }
+        let path = with_query(
+            "/v1/pay/requests",
+            &[("status", status.map(str::to_string)), ("limit", Some(limit.unwrap_or(50).to_string()))],
+        );
+        let items: Items = self.get(&path).await?;
+        Ok(items.items)
+    }
+
+    /// `GET /v1/pay/requests/{id}`. One payment as it is now: after a
+    /// `pending_approval`, whether the owner approved or declined it; after
+    /// an `unknown`, how it ended.
+    pub async fn get_payment(&self, payment_id: &str) -> Result<Payment> {
+        self.get(&format!("/v1/pay/requests/{}", seg(payment_id))).await
+    }
+
     // -- transport ---------------------------------------------------------
+
+    /// A GET on the wallet data plane: no credential, `data` unwrapped.
+    async fn dex_get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        let request = self.http.get(self.url(path)).timeout(self.timeout);
+        let envelope: DexData<T> = self.send_with_auth(request, path, &[], false).await?;
+        Ok(envelope.data)
+    }
+
+    /// A POST on the wallet data plane: no credential, `data` unwrapped.
+    async fn dex_post<B: Serialize + ?Sized, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
+        let request = self.http.post(self.url(path)).timeout(self.timeout).json(body);
+        let envelope: DexData<T> = self.send_with_auth(request, path, &[], false).await?;
+        Ok(envelope.data)
+    }
 
     /// A GET on a wallet session route: the session is the bearer and the
     /// API key is never sent (the server refuses a key there).
@@ -4146,6 +4314,251 @@ fn with_query(path: &str, params: &[(&str, Option<String>)]) -> String {
     } else {
         format!("{path}?{}", set.join("&"))
     }
+}
+
+/// Most `chain:address` entries one portfolio read may name.
+pub const MAX_PORTFOLIO_WALLETS: usize = 40;
+
+fn wallet_entries<S: AsRef<str>>(wallets: &[S]) -> Result<Vec<String>> {
+    let mut out = Vec::with_capacity(wallets.len());
+    for w in wallets {
+        let w = w.as_ref();
+        let (chain, address) = w.split_once(':').unwrap_or(("", ""));
+        let (chain, address) = (chain.trim(), address.trim());
+        if chain.is_empty() || address.is_empty() || w.contains(',') {
+            return Err(Error::InvalidArgument(format!(
+                "invalid wallet entry '{w}', expected chain:address. Nothing was sent."
+            )));
+        }
+        out.push(format!("{chain}:{address}"));
+    }
+    if out.is_empty() {
+        return Err(Error::InvalidArgument("wallets must name at least one chain:address. Nothing was sent.".into()));
+    }
+    if out.len() > MAX_PORTFOLIO_WALLETS {
+        return Err(Error::InvalidArgument(format!(
+            "at most {MAX_PORTFOLIO_WALLETS} wallet entries per request. Nothing was sent."
+        )));
+    }
+    Ok(out)
+}
+
+/// The parameters of [`Client::swap_quote`]. `chain`, `token_in`,
+/// `token_out` and `amount_in` (BASE UNITS) are required.
+#[derive(Debug, Clone, Default)]
+pub struct SwapQuoteRequest {
+    /// The chain the input is spent on ([`Client::wallet_networks`]).
+    pub chain: String,
+    /// The input token's address, or `native`.
+    pub token_in: String,
+    /// The output token's address on `to_chain` (or `chain`), or `native`.
+    pub token_out: String,
+    /// Base units of `token_in`, a positive integer string.
+    pub amount_in: String,
+    /// 0 to 10000; the server default is 50.
+    pub slippage_bps: Option<u16>,
+    /// The chain the output is received on: a LI.FI quote.
+    pub to_chain: Option<String>,
+    /// The paying wallet. Required to quote from Bitcoin.
+    pub wallet: Option<String>,
+    /// The receiver on `to_chain` when it is another kind of chain.
+    pub to_address: Option<String>,
+}
+
+impl SwapQuoteRequest {
+    /// A same-chain quote with nothing else set.
+    pub fn new(
+        chain: impl Into<String>,
+        token_in: impl Into<String>,
+        token_out: impl Into<String>,
+        amount_in: impl Into<String>,
+    ) -> Self {
+        Self {
+            chain: chain.into(),
+            token_in: token_in.into(),
+            token_out: token_out.into(),
+            amount_in: amount_in.into(),
+            ..Self::default()
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.amount_in.is_empty() || !self.amount_in.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(Error::InvalidArgument(
+                "amount_in is base units of token_in, a positive integer. Nothing was sent.".into(),
+            ));
+        }
+        if self.chain.trim().is_empty() || self.token_in.trim().is_empty() || self.token_out.trim().is_empty() {
+            return Err(Error::InvalidArgument("chain, token_in and token_out are required. Nothing was sent.".into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn path(&self) -> String {
+        with_query(
+            "/dex/quote",
+            &[
+                ("chain", Some(self.chain.clone())),
+                ("tokenIn", Some(self.token_in.clone())),
+                ("tokenOut", Some(self.token_out.clone())),
+                ("amountIn", Some(self.amount_in.clone())),
+                ("slippageBps", self.slippage_bps.map(|v| v.to_string())),
+                ("toChain", self.to_chain.clone()),
+                ("wallet", self.wallet.clone()),
+                ("toAddress", self.to_address.clone()),
+            ],
+        )
+    }
+}
+
+/// The body of [`Client::prepare_swap`]. `quote_id` and `wallet` (the
+/// paying address) are required.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareSwapRequest {
+    pub quote_id: String,
+    pub wallet: String,
+    /// A route other than the quote's best.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_index: Option<usize>,
+    /// `low`, `normal` or `high` (Ponk's router).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    /// Ponk's router on EVM: approve without a cap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unlimited_approval: Option<bool>,
+    /// Ponk's router: the user acknowledged a high price impact.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub impact_acknowledged: Option<bool>,
+    /// LI.FI: the receiver on the destination chain when it is another kind
+    /// of chain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_address: Option<String>,
+}
+
+impl PrepareSwapRequest {
+    pub fn new(quote_id: impl Into<String>, wallet: impl Into<String>) -> Self {
+        Self { quote_id: quote_id.into(), wallet: wallet.into(), ..Self::default() }
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.quote_id.trim().is_empty() || self.wallet.trim().is_empty() {
+            return Err(Error::InvalidArgument("quote_id and wallet are required. Nothing was sent.".into()));
+        }
+        if let Some(p) = &self.priority {
+            if !matches!(p.as_str(), "low" | "normal" | "high") {
+                return Err(Error::InvalidArgument("priority is low, normal or high. Nothing was sent.".into()));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The body of [`Client::pay`]: an x402 resource ([`PayRequest::x402`]) or
+/// an address and an amount ([`PayRequest::to_address`]).
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PayRequest {
+    /// An x402 resource, https only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// With `url`: `GET` (default) or `POST`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    /// With `url` and `POST`: the request body, sent as is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// Instead of `url`: a Solana or Base address to pay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// With `to`: `solana` or `base`, read from the address when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chain: Option<String>,
+    /// With `to`: USDC (1 USDC = 1 USD).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amount_usd: Option<f64>,
+    /// The payee or purpose, shown to the owner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// 1 to 128 characters. The same key again answers the first payment
+    /// instead of paying twice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+}
+
+impl PayRequest {
+    /// Pay what the x402 resource at `url` asks.
+    pub fn x402(url: impl Into<String>) -> Self {
+        Self { url: Some(url.into()), ..Self::default() }
+    }
+
+    /// Pay `amount_usd` USDC to `to`.
+    pub fn to_address(to: impl Into<String>, amount_usd: f64) -> Self {
+        Self { to: Some(to.into()), amount_usd: Some(amount_usd), ..Self::default() }
+    }
+
+    /// The body as sent: checked, the method upper-cased and the chain read
+    /// from the address. [`Client::pay`] runs it first; a refusal here sends
+    /// nothing.
+    pub fn checked(&self) -> Result<PayRequest> {
+        let refuse = |m: &str| Err(Error::InvalidArgument(format!("{m} Nothing was sent.")));
+        let mut out = self.clone();
+        if let Some(url) = &self.url {
+            if self.to.is_some() || self.amount_usd.is_some() || self.chain.is_some() {
+                return refuse("give either url (x402) or to with amount_usd, not both.");
+            }
+            if !url.starts_with("https://") {
+                return refuse("an x402 url must be https.");
+            }
+            if let Some(m) = &self.method {
+                let m = m.to_ascii_uppercase();
+                if m != "GET" && m != "POST" {
+                    return refuse("method is GET or POST.");
+                }
+                out.method = Some(m);
+            }
+        } else {
+            let (Some(to), Some(amount)) = (&self.to, self.amount_usd) else {
+                return refuse("give url (an x402 resource), or to with amount_usd.");
+            };
+            if self.method.is_some() || self.body.is_some() {
+                return refuse("method and body go with url only.");
+            }
+            if !amount.is_finite() || amount <= 0.0 {
+                return refuse("amount_usd must be above 0.");
+            }
+            let inferred = pay_chain_of(to);
+            match (inferred, self.chain.as_deref()) {
+                (Some(i), None) => out.chain = Some(i.to_string()),
+                (Some(i), Some(c)) if i == c => {}
+                _ => {
+                    return Err(Error::InvalidArgument(format!(
+                        "{to} is not a {} address. Nothing was sent.",
+                        self.chain.as_deref().unwrap_or("Solana or Base")
+                    )))
+                }
+            }
+        }
+        if let Some(k) = &self.idempotency_key {
+            if k.is_empty() || k.len() > 128 {
+                return refuse("idempotency_key is 1 to 128 characters.");
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// `base` for a 0x address, `solana` for a base58 one, else `None`.
+fn pay_chain_of(address: &str) -> Option<&'static str> {
+    let b = address.as_bytes();
+    if b.len() == 42 && address.starts_with("0x") && b[2..].iter().all(u8::is_ascii_hexdigit) {
+        return Some("base");
+    }
+    const B58: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    if (32..=44).contains(&b.len()) && b.iter().all(|c| B58.contains(c)) {
+        return Some("solana");
+    }
+    None
 }
 
 /// Filters for [`Client::x_feed`]. Every field is optional.

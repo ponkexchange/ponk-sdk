@@ -24,6 +24,34 @@ from decimal import Decimal
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Type, TypeVar
 
 __all__ = [
+    # 0.22.0
+    "PayAgent",
+    "PayBalances",
+    "PayLimits",
+    "PayNetworkFee",
+    "PayPayee",
+    "PayResponse",
+    "PayResult",
+    "PayWallets",
+    "Payment",
+    "PreparedSwap",
+    "SwapEvmStep",
+    "SwapHop",
+    "SwapLeg",
+    "SwapLifiFee",
+    "SwapLifiRoute",
+    "SwapNetworkFee",
+    "SwapPlatformFee",
+    "SwapQuote",
+    "SwapRoute",
+    "SwapSimulation",
+    "SwapStatus",
+    "SwapTracking",
+    "WalletBalance",
+    "WalletChainStatus",
+    "WalletNetwork",
+    "WalletPortfolio",
+    "WalletToken",
     # 0.21.0
     "ExitFeeQuote",
     "Hedge",
@@ -6704,3 +6732,648 @@ class Hedge(Model):
     decision: Optional[Dict[str, Any]] = None
 
     _NESTED: ClassVar[Mapping[str, Any]] = {"hedge": HedgeLink, "account": PerpAccount}
+
+
+# --------------------------------------------------------------------------
+# 0.22.0: the Ponkfolio wallet data plane (`/dex/...`, no key) and the
+# Payments agent (`/v1/pay...`, API key)
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class WalletNetwork(Model):
+    """`wallet_networks()`: one network the Ponkfolio wallet holds and what
+    Ponk's public reads and swap path do there.
+
+    `kind` is `solana`, `evm` or `bitcoin`; `evm_chain_id` the EIP-155
+    number on an EVM network (`None` elsewhere); `aliases` the other names
+    `wallet_portfolio`, `swap_quote` and `swap_status` accept for it.
+    `portfolio` is whether `wallet_portfolio` reads balances there,
+    `same_chain_swap` whether a swap that starts and ends on it can be
+    quoted, `cross_chain` whether it can be either side of a `to_chain`
+    quote. `router` is who quotes a same-chain swap (`ponk` or `lifi`), or
+    `None` where there is no same-chain swap (Bitcoin to Bitcoin is a send).
+    `quote_gas_coin_as` is the address the gas coin is quoted by: `native`,
+    or a token address where it differs (Arc's USDC, by its ERC-20 view in
+    6 decimals).
+    """
+
+    _CAMEL: ClassVar[bool] = True
+
+    id: Optional[str] = None
+    name: Optional[str] = None
+    kind: Optional[str] = None
+    evm_chain_id: Optional[int] = None
+    aliases: List[str] = field(default_factory=list)
+    native_symbol: Optional[str] = None
+    native_decimals: Optional[int] = None
+    explorer_url: Optional[str] = None
+    portfolio: Optional[bool] = None
+    same_chain_swap: Optional[bool] = None
+    cross_chain: Optional[bool] = None
+    router: Optional[str] = None
+    quote_gas_coin_as: Optional[str] = None
+
+
+@dataclass
+class WalletToken(Model):
+    """A token as the wallet data plane names it. `address` is `native` for
+    a chain's gas coin (and for BTC); `decimals` turns a base-unit amount
+    into whole tokens. `verified` is the token list's flag, `tags` and
+    `warnings` its labels."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    chain: Optional[str] = None
+    address: Optional[str] = None
+    symbol: Optional[str] = None
+    name: Optional[str] = None
+    decimals: Optional[int] = None
+    logo_uri: Optional[str] = None
+    verified: Optional[bool] = None
+    tags: List[str] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+
+    def to_decimal(self, amount: Optional[str]) -> Optional[Decimal]:
+        """A base-unit `amount` string in whole tokens, exactly, or `None`
+        when the amount or the decimals are unknown."""
+        if amount is None or self.decimals is None:
+            return None
+        return Decimal(int(amount)).scaleb(-int(self.decimals))
+
+
+@dataclass
+class WalletBalance(Model):
+    """One holding of one wallet on one chain.
+
+    `amount` is base units as a string (divide by `10 ** token.decimals`,
+    or use `token.to_decimal(amount)`). `usd_value` is `None` when the
+    token could not be priced: unknown, never zero. On a Bitcoin row
+    `amount` is the CONFIRMED balance in sats and `unconfirmed_sats` the net
+    of what is still in the mempool, as a signed integer string (negative
+    while a spend is pending); it is never added to `amount` or the totals.
+    """
+
+    _CAMEL: ClassVar[bool] = True
+
+    chain: Optional[str] = None
+    wallet: Optional[str] = None
+    token: Optional[WalletToken] = None
+    amount: Optional[str] = None
+    usd_value: Optional[float] = None
+    unconfirmed_sats: Optional[str] = None
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {"token": WalletToken}
+
+
+@dataclass
+class WalletChainStatus(Model):
+    """How one requested chain was read. `status` is `ok` (every holding the
+    source knows of was read), `native_only` (only the gas coin; `reason`
+    says why), `unavailable` (the network could not be reached, no balances
+    from it) or `unsupported` (Ponk does not read that chain).
+    `unpriced_tokens_omitted` counts tokens held that had no price and were
+    left out of `balances` (almost always airdropped spam)."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    chain: Optional[str] = None
+    status: Optional[str] = None
+    reason: Optional[str] = None
+    unpriced_tokens_omitted: Optional[int] = None
+
+
+@dataclass
+class WalletPortfolio(Model):
+    """`wallet_portfolio(wallets)`: every balance of the wallets asked about.
+
+    `total_usd` is `None` when no balance of the engine's chains could be
+    priced: unknown, never zero, and never a partial sum printed as the
+    whole. `by_chain` and `by_protocol` are USD sums keyed by chain id and
+    by protocol (`wallet` for plain holdings). `claimable_fees_usd` is
+    `None` when not computed. `chains` has one entry per requested chain
+    with how it was read; an unknown chain is an `unsupported` entry, not
+    an error for the whole request.
+    """
+
+    _CAMEL: ClassVar[bool] = True
+
+    total_usd: Optional[float] = None
+    balances: List[WalletBalance] = field(default_factory=list)
+    by_chain: Dict[str, float] = field(default_factory=dict)
+    by_protocol: Dict[str, float] = field(default_factory=dict)
+    claimable_fees_usd: Optional[float] = None
+    chains: List[WalletChainStatus] = field(default_factory=list)
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {
+        "balances": (WalletBalance,),
+        "chains": (WalletChainStatus,),
+    }
+
+    def chain_status(self, chain: str) -> Optional[WalletChainStatus]:
+        """The read status of `chain`, or `None` when it was not asked for."""
+        for c in self.chains:
+            if c.chain == chain:
+                return c
+        return None
+
+
+@dataclass
+class SwapHop(Model):
+    """One hop of a route: the venue, and the token in and out by address.
+    `portion_bps` is the share of the input through this hop."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    venue: Optional[str] = None
+    market: Optional[str] = None
+    token_in: Optional[str] = None
+    token_out: Optional[str] = None
+    portion_bps: Optional[int] = None
+
+
+@dataclass
+class SwapNetworkFee(Model):
+    """The network's cost of a route. Native amounts are whole-token decimal
+    strings; `None` is unknown, never zero. On a LI.FI route `gas_units`
+    reads like `~180000`."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    gas_units: Optional[str] = None
+    gas_cost_native: Optional[str] = None
+    gas_cost_usd: Optional[float] = None
+    priority_fee_lamports: Optional[str] = None
+    network_fee_native: Optional[str] = None
+    network_fee_usd: Optional[float] = None
+
+
+@dataclass
+class SwapPlatformFee(Model):
+    """Ponk's fee folded into a route, already out of `amount_out`.
+    `amount` is base units of `mint`."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    amount: Optional[str] = None
+    bps: Optional[int] = None
+    mint: Optional[str] = None
+
+
+@dataclass
+class SwapLifiFee(Model):
+    """One fee LI.FI lists for a route. `amount` is whole tokens of
+    `symbol`; `included` fees are already out of `amount_out`, the others
+    are paid on top."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    name: Optional[str] = None
+    amount: Optional[str] = None
+    symbol: Optional[str] = None
+    amount_usd: Optional[float] = None
+    percentage: Optional[float] = None
+    included: Optional[bool] = None
+
+
+@dataclass
+class SwapLifiRoute(Model):
+    """What a LI.FI route carries beside the common route fields: the tool
+    and the bridge, the expected time in seconds, the spender an ERC-20
+    input must approve (`approval_address`), every fee it lists, and the
+    USD values it was measured with. `ponk_fee_bps` and `ponk_fee_usd` are
+    Ponk's share, shown once and apart from the route's own fees."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    tool: Optional[str] = None
+    tool_name: Optional[str] = None
+    tool_logo: Optional[str] = None
+    bridge: Optional[str] = None
+    cross_chain: Optional[bool] = None
+    execution_duration_sec: Optional[float] = None
+    approval_address: Optional[str] = None
+    fees: List[SwapLifiFee] = field(default_factory=list)
+    fees_not_included_usd: Optional[float] = None
+    from_amount_usd: Optional[float] = None
+    to_amount_usd: Optional[float] = None
+    ponk_fee_bps: Optional[int] = None
+    ponk_fee_usd: Optional[float] = None
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {"fees": (SwapLifiFee,)}
+
+
+@dataclass
+class SwapRoute(Model):
+    """One way to fill a quote. `amount_out` and `min_amount_out` are base
+    units of the output token, net of any platform fee; `min_amount_out` is
+    what the transaction guarantees after slippage. `price_impact_bps` is
+    `None` on a LI.FI route that gave no USD values to measure it.
+    `raw` is the venue's own payload, opaque to a client. `lifi` is set on a
+    LI.FI route only."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    venue: Optional[str] = None
+    label: Optional[str] = None
+    hops: List[SwapHop] = field(default_factory=list)
+    amount_out: Optional[str] = None
+    min_amount_out: Optional[str] = None
+    price_impact_bps: Optional[int] = None
+    fee: Optional[SwapNetworkFee] = None
+    platform_fee: Optional[SwapPlatformFee] = None
+    raw: Any = None
+    lifi: Optional[SwapLifiRoute] = None
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {
+        "hops": (SwapHop,),
+        "fee": SwapNetworkFee,
+        "platform_fee": SwapPlatformFee,
+        "lifi": SwapLifiRoute,
+    }
+
+
+@dataclass
+class SwapQuote(Model):
+    """`swap_quote(...)`: a stored quote, its routes and how long it lives.
+
+    `id` is what `prepare_swap` and `swap_status` take. `engine` is `lifi`
+    on a LI.FI quote (cross-chain, Bitcoin, or a network Ponk's own router
+    does not serve) and `None` on a quote of Ponk's own router. `to_chain`
+    and `cross_chain` are set on a LI.FI quote. `amount_in` is base units of
+    `token_in`. `routes[best_index]` is the best route (`best()`); the
+    quote expires `ttl_ms` after `fetched_at` (RFC 3339), and a prepare
+    after that answers 410 `quote_expired`. `wallet_bound` (LI.FI) is true
+    when the quote was taken for the paying wallet and its receiving
+    address, so prepare signs exactly what was reviewed.
+    """
+
+    _CAMEL: ClassVar[bool] = True
+
+    id: Optional[str] = None
+    engine: Optional[str] = None
+    chain: Optional[str] = None
+    to_chain: Optional[str] = None
+    cross_chain: Optional[bool] = None
+    token_in: Optional[WalletToken] = None
+    token_out: Optional[WalletToken] = None
+    amount_in: Optional[str] = None
+    slippage_bps: Optional[int] = None
+    routes: List[SwapRoute] = field(default_factory=list)
+    best_index: Optional[int] = None
+    fetched_at: Optional[str] = None
+    ttl_ms: Optional[int] = None
+    wallet_bound: Optional[bool] = None
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {
+        "token_in": WalletToken,
+        "token_out": WalletToken,
+        "routes": (SwapRoute,),
+    }
+
+    def best(self) -> Optional[SwapRoute]:
+        """`routes[best_index]`, or `None` when the quote names none."""
+        if self.best_index is None or not 0 <= self.best_index < len(self.routes):
+            return None
+        return self.routes[self.best_index]
+
+
+@dataclass
+class SwapSimulation(Model):
+    """The check run before handing back a transaction. `status` is `ok`,
+    `failed` or `skipped`; `detail` one plain sentence; `reason` (on a
+    failure) one of `no_sol_for_fees`, `insufficient_input`, `price_moved`,
+    `route_stale` or `unknown`."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    status: Optional[str] = None
+    detail: Optional[str] = None
+    logs: List[str] = field(default_factory=list)
+    reason: Optional[str] = None
+
+
+@dataclass
+class SwapEvmStep(Model):
+    """One EVM transaction to sign, in order: `step_type` is `approval` or
+    `swap`. `value` is wei as a decimal string; `chain_id_num` the EIP-155
+    number the wallet must be on."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    step_type: Optional[str] = None
+    to: Optional[str] = None
+    data: Optional[str] = None
+    value: Optional[str] = None
+    gas_limit: Optional[str] = None
+    chain_id_num: Optional[int] = None
+
+
+@dataclass
+class SwapTracking(Model):
+    """What a LI.FI prepare carries for following the swap: the chains, the
+    tool and bridge, the receiving address, the guaranteed minimum (base
+    units) and `status_path`, the status URL path to append the source
+    transaction id to (`swap_status` reads it)."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    quote_id: Optional[str] = None
+    from_chain: Optional[str] = None
+    to_chain: Optional[str] = None
+    cross_chain: Optional[bool] = None
+    tool: Optional[str] = None
+    tool_name: Optional[str] = None
+    bridge: Optional[str] = None
+    execution_duration_sec: Optional[float] = None
+    to_address: Optional[str] = None
+    min_amount_out: Optional[str] = None
+    status_path: Optional[str] = None
+
+
+@dataclass
+class PreparedSwap(Model):
+    """`prepare_swap(...)`: UNSIGNED transactions for the caller's own
+    wallet to sign. Ponk never signs or broadcasts them.
+
+    `kind` says which fields are set:
+
+    * `solana`: `transaction_base64` (a versioned transaction) and, from
+      Ponk's own router, `last_valid_block_height`; from LI.FI also
+      `simulation` and `lifi`.
+    * `evm`: `steps`, signed and sent in order (an approval first when the
+      input needs one); from LI.FI also `simulation` and `lifi`.
+    * `bitcoin`: `psbt_hex`, the deposit address `to` and `value_sats`
+      (LI.FI), with `simulation` and `lifi`.
+    """
+
+    _CAMEL: ClassVar[bool] = True
+
+    kind: Optional[str] = None
+    transaction_base64: Optional[str] = None
+    last_valid_block_height: Optional[int] = None
+    steps: List[SwapEvmStep] = field(default_factory=list)
+    psbt_hex: Optional[str] = None
+    to: Optional[str] = None
+    value_sats: Optional[str] = None
+    simulation: Optional[SwapSimulation] = None
+    lifi: Optional[SwapTracking] = None
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {
+        "steps": (SwapEvmStep,),
+        "simulation": SwapSimulation,
+        "lifi": SwapTracking,
+    }
+
+
+@dataclass
+class SwapLeg(Model):
+    """One side of a LI.FI transfer: the chain, the transaction and its
+    link, the amount in base units and in whole tokens, and the token."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    chain: Optional[str] = None
+    tx_hash: Optional[str] = None
+    tx_link: Optional[str] = None
+    amount: Optional[str] = None
+    amount_decimal: Optional[str] = None
+    symbol: Optional[str] = None
+    token_address: Optional[str] = None
+
+
+@dataclass
+class SwapStatus(Model):
+    """`swap_status(quote_id, tx_hash)`: where a LI.FI swap is.
+
+    `state` is `pending` (in flight, not seen yet, or anything LI.FI
+    cannot say), `done` (the destination received what was quoted),
+    `partial` (it received a different token), `refunded` (reversed back
+    to the source wallet) or `failed`. Pending never means the funds are
+    lost: read again. `sending.tx_hash` is always the source transaction.
+    `message` is LI.FI's sentence when it gives one.
+    """
+
+    _CAMEL: ClassVar[bool] = True
+
+    #: The states after which nothing more will happen.
+    FINAL_STATES: ClassVar[tuple] = ("done", "partial", "refunded", "failed")
+
+    state: Optional[str] = None
+    lifi_status: Optional[str] = None
+    substatus: Optional[str] = None
+    message: Optional[str] = None
+    tool: Optional[str] = None
+    sending: Optional[SwapLeg] = None
+    receiving: Optional[SwapLeg] = None
+    explorer_link: Optional[str] = None
+    from_chain: Optional[str] = None
+    to_chain: Optional[str] = None
+    cross_chain: Optional[bool] = None
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {"sending": SwapLeg, "receiving": SwapLeg}
+
+    def is_final(self) -> bool:
+        """True once `state` will not change again."""
+        return self.state in self.FINAL_STATES
+
+
+@dataclass
+class PayWallets(Model):
+    """The Payments agent's own wallets: its Solana address and its Base
+    address (`None` when it has none)."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    solana: Optional[str] = None
+    base: Optional[str] = None
+
+
+@dataclass
+class PayBalances(Model):
+    """The agent's balances in whole tokens: `solana` (`usdc`, `sol`) and
+    `base` (`usdc`, `eth`), each `None` when it could not be read, with
+    `reason` saying why."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    solana: Optional[Dict[str, Any]] = None
+    base: Optional[Dict[str, Any]] = None
+    reason: Optional[str] = None
+
+
+@dataclass
+class PayPayee(Model):
+    """One payee on the owner's list: `kind` `address` (with its `chain`)
+    or `origin` (the site of an x402 resource)."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    kind: Optional[str] = None
+    value: Optional[str] = None
+    chain: Optional[str] = None
+    label: Optional[str] = None
+
+
+@dataclass
+class PayLimits(Model):
+    """The limits the owner signed with their wallet: the cap per payment
+    and the monthly budget in USD, the payee list, the networks granted,
+    the expiry (`expired` once past it) and `withdrawal`, the addresses
+    everything goes back to (`solana`, `base`). They are set and changed
+    only in the Ponkfolio app."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    per_payment_cap_usd: Optional[float] = None
+    monthly_budget_usd: Optional[float] = None
+    payees: List[PayPayee] = field(default_factory=list)
+    chains: List[str] = field(default_factory=list)
+    expires_at: Optional[str] = None
+    expired: Optional[bool] = None
+    withdrawal: Optional[Dict[str, Any]] = None
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {"payees": (PayPayee,)}
+
+
+@dataclass
+class PayAgent(Model):
+    """`payments_agent()`: the account's Payments agent.
+
+    `status` is `active` or `paused`. `mandate` is the signed limits, or
+    `None` before the owner set them (every payment is refused until
+    then). `spent_this_month_usd` counts this calendar month's payments,
+    `budget_left_usd` what the monthly budget still allows (`None` without
+    limits) and `pending_count` the payments waiting for the owner.
+    """
+
+    _CAMEL: ClassVar[bool] = True
+
+    id: Optional[str] = None
+    name: Optional[str] = None
+    status: Optional[str] = None
+    wallets: Optional[PayWallets] = None
+    balances: Optional[PayBalances] = None
+    mandate: Optional[PayLimits] = None
+    spent_this_month_usd: Optional[float] = None
+    budget_left_usd: Optional[float] = None
+    pending_count: Optional[int] = None
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {
+        "wallets": PayWallets,
+        "balances": PayBalances,
+        "mandate": PayLimits,
+    }
+
+
+@dataclass
+class PayResponse(Model):
+    """What an x402 resource answered once paid: its HTTP `status`,
+    `content_type` and `body` (text, capped by the server)."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    status: Optional[int] = None
+    content_type: Optional[str] = None
+    body: Optional[str] = None
+
+
+@dataclass
+class PayResult(Model):
+    """`pay(...)`: what happened to one payment.
+
+    `status` is one of:
+
+    * `paid`: sent and landed; `signature` is the transaction and, for an
+      x402 URL, `response` is what the resource answered.
+    * `pending_approval`: nothing was paid. Over the per-payment limit or
+      the monthly budget, or a payee not on the owner's list
+      (`approval_reason` is `over_cap`, `over_budget` or
+      `not_allowlisted`). The owner approves or declines it in the
+      Ponkfolio app; read it again with `get_payment(id)`, and never send
+      it again under a new idempotency key.
+    * `refused`: nothing was paid; `reason` is the plain sentence (limits
+      expired, agent paused, a network not granted, or declined).
+    * `failed`: it did not go through; `reason` says whether a network fee
+      was spent.
+    * `unknown`: signed and sent, outcome not confirmed. Read it with
+      `get_payment(id)` before doing anything else; do not pay again.
+    """
+
+    _CAMEL: ClassVar[bool] = True
+
+    id: Optional[str] = None
+    status: Optional[str] = None
+    reason: Optional[str] = None
+    approval_reason: Optional[str] = None
+    amount_usd: Optional[float] = None
+    chain: Optional[str] = None
+    payee: Optional[str] = None
+    label: Optional[str] = None
+    signature: Optional[str] = None
+    response: Optional[PayResponse] = None
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {"response": PayResponse}
+
+    def is_paid(self) -> bool:
+        return self.status == "paid"
+
+    def needs_approval(self) -> bool:
+        return self.status == "pending_approval"
+
+    def is_unknown(self) -> bool:
+        """True when the outcome must be read before anything else is done."""
+        return self.status == "unknown"
+
+
+@dataclass
+class PayNetworkFee(Model):
+    """The network's own cost of a payment, when known before it is sent:
+    `amount` of `symbol` (SOL on Solana, 0 for x402 where the seller's
+    facilitator pays). `None` where it is not known in advance (a direct
+    Base payment's gas)."""
+
+    _CAMEL: ClassVar[bool] = True
+
+    amount: Optional[float] = None
+    symbol: Optional[str] = None
+
+
+@dataclass
+class Payment(Model):
+    """One entry of the Payments agent's Activity log
+    (`list_payments`, `get_payment`).
+
+    `source` is `x402`, `address` or a schedule. `status` is the stored
+    state, more detailed than `PayResult.status`: `pending_approval`,
+    `approved` or `paying` (in flight), `paid`, `refused`, `declined`,
+    `expired` (not approved in time), `failed` or `unknown`.
+    `approval_message` is the exact text the owner signs to approve, set
+    only while `pending_approval`. `fee_usd` is the Ponkfolio fee on this
+    payment, in USDC. Times are RFC 3339.
+    """
+
+    _CAMEL: ClassVar[bool] = True
+
+    id: Optional[str] = None
+    source: Optional[str] = None
+    chain: Optional[str] = None
+    payee: Optional[str] = None
+    label: Optional[str] = None
+    origin: Optional[str] = None
+    resource_url: Optional[str] = None
+    amount_usd: Optional[float] = None
+    status: Optional[str] = None
+    reason: Optional[str] = None
+    approval_reason: Optional[str] = None
+    cap_usd: Optional[float] = None
+    network_fee: Optional[PayNetworkFee] = None
+    signature: Optional[str] = None
+    explorer_url: Optional[str] = None
+    approval_message: Optional[str] = None
+    fee_usd: Optional[float] = None
+    created_at: Optional[str] = None
+    decided_at: Optional[str] = None
+    expires_at: Optional[str] = None
+
+    _NESTED: ClassVar[Mapping[str, Any]] = {"network_fee": PayNetworkFee}
